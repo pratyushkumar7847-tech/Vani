@@ -55,6 +55,7 @@ class WisprImeService : InputMethodService() {
     private val h = Handler(Looper.getMainLooper())
     private lateinit var store: Store
     private lateinit var recorder: Recorder
+    private var liveSession: Engine.LiveSession? = null
     private var recording = false
     private var busy = false
     private var panelOpen = false
@@ -579,7 +580,13 @@ class WisprImeService : InputMethodService() {
             openWispr(null)
             return
         }
-        if (!recorder.start()) {
+        Engine.prewarmAll(applicationContext)
+        val startApp = currentInputEditorInfo?.packageName.orEmpty().substringAfterLast('.')
+        val sess = Engine.beginLiveSession(applicationContext, typedSoFar(), startApp)
+        liveSession = sess
+        if (!recorder.startStreaming { idx, wav -> sess.pushChunk(idx, wav) }) {
+            sess.cancel()
+            liveSession = null
             statusView?.text = "Couldn't open microphone. Try again."
             return
         }
@@ -596,6 +603,8 @@ class WisprImeService : InputMethodService() {
         if (!recording) return
         recording = false
         h.removeCallbacks(levelRun)
+        liveSession?.cancel()
+        liveSession = null
         recorder.cancel()
         resetUi("Cancelled")
     }
@@ -604,28 +613,30 @@ class WisprImeService : InputMethodService() {
         if (!recording) return
         recording = false
         h.removeCallbacks(levelRun)
-        val file = recorder.stop()
+        val tail = recorder.stopStream()
+        val sess = liveSession
+        liveSession = null
         Beep.play(this, false)
-        if (file == null) {
+        if (tail == null) {
+            sess?.cancel()
             resetUi("Too short — speak a bit longer.")
             return
         }
-        if (recorder.silent) {
-            file.delete()
+        if (recorder.silent && tail.totalChunksEmitted == 0) {
+            sess?.cancel()
+            tail.fallbackFile?.delete()
             resetUi("The mic gave only silence. Close other apps using the mic, then try again.")
             return
         }
         busy = true
         show(BubbleView.Mode.WORK)
         statusView?.text = "Writing it down…"
-        val appName = currentInputEditorInfo?.packageName.orEmpty().substringAfterLast('.')
-        Engine.submit(
+        Engine.finishLiveSession(
             applicationContext,
-            file,
-            typedSoFar(),
+            sess,
+            tail,
             onStatus = { msg -> h.post { statusView?.text = msg } },
-            onDone = ::finishDictation,
-            appName = appName
+            onDone = ::finishDictation
         )
     }
 

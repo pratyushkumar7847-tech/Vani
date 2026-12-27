@@ -38,10 +38,10 @@ object Models {
         M("groq/compound-mini", "Groq Compound Mini", "Quick web search answers (250/day)", Kind.TEXT, web = true)
     )
 
-    const val DEFAULT_STT = "whisper-large-v3"
-    const val FAST_STT = "whisper-large-v3-turbo"
-    const val DEFAULT_LLM = "qwen/qwen3.8-27b"
-    const val BACKUP_LLM = "openai/gpt-oss-120b"
+    const val DEFAULT_STT = ModelConfig.GROQ_STT_DEFAULT
+    const val FAST_STT = ModelConfig.GROQ_STT_FAST
+    const val DEFAULT_LLM = ModelConfig.GROQ_TEXT_DEFAULT
+    const val BACKUP_LLM = ModelConfig.GROQ_TEXT_BACKUP
 
     val DEAD: Set<String> = setOf(
         "llama-3.3-70b-versatile", "llama-3.1-8b-instant", "llama3-70b-8192", "llama3-8b-8192",

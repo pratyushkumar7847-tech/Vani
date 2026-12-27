@@ -15,18 +15,18 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 object Gemini {
-    const val TRANSCRIBE_MODEL = "gemini-transcribe-1"
-    const val DEFAULT_MODEL = "gemini-4-hydrogen"
-    const val FALLBACK_MODEL = "gemini-3.8-flash"
-    const val LITE_FALLBACK_MODEL = "gemini-3.5-flash-lite"
-    private const val BASE = "https://generativelanguage.googleapis.com/v1beta/models/"
+    const val TRANSCRIBE_MODEL = ModelConfig.GEMINI_TRANSCRIBE_MODEL
+    const val DEFAULT_MODEL = ModelConfig.GEMINI_TEXT_DEFAULT
+    const val FALLBACK_MODEL = ModelConfig.GEMINI_TEXT_FALLBACK
+    const val LITE_FALLBACK_MODEL = ModelConfig.GEMINI_TEXT_LITE
+    private const val BASE = ModelConfig.GEMINI_BASE_URL
     private val JSON_TYPE = "application/json".toMediaType()
 
     private val http: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(6, TimeUnit.SECONDS)
-        .writeTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(12, TimeUnit.SECONDS)
-        .callTimeout(18, TimeUnit.SECONDS)
+        .connectTimeout(ModelConfig.CONNECT_TIMEOUT_SEC, TimeUnit.SECONDS)
+        .writeTimeout(ModelConfig.WRITE_TIMEOUT_SEC, TimeUnit.SECONDS)
+        .readTimeout(ModelConfig.READ_TIMEOUT_SEC, TimeUnit.SECONDS)
+        .callTimeout(ModelConfig.CALL_TIMEOUT_SEC, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
 
@@ -65,6 +65,10 @@ object Gemini {
 
     fun audioModelsToTry(preferred: String): List<String> =
         listOf(TRANSCRIBE_MODEL, preferred.trim().ifEmpty { DEFAULT_MODEL }, DEFAULT_MODEL, FALLBACK_MODEL, LITE_FALLBACK_MODEL).distinct()
+
+    /** Turbo single-pass order: native multimodal cleanup/translate model first (1 round-trip total!). */
+    fun audioTurboModelsToTry(preferred: String): List<String> =
+        listOf(preferred.trim().ifEmpty { DEFAULT_MODEL }, DEFAULT_MODEL, TRANSCRIBE_MODEL, FALLBACK_MODEL, LITE_FALLBACK_MODEL).distinct()
 
     private fun extractText(body: String): String {
         val json = JSONObject(body)
@@ -144,6 +148,8 @@ object Gemini {
             audio[2] == 'F'.code.toByte() && audio[3] == 'F'.code.toByte()
 
     /** Direct native audio transcription + cleanup in one pass (gives Gemini-app accuracy). */
+    data class AudioResult(val text: String, val singlePassComplete: Boolean)
+
     fun transcribeAudio(
         apiKey: String,
         audio: ByteArray,
@@ -154,12 +160,34 @@ object Gemini {
         vocab: List<String>,
         typed: String,
         appName: String = "",
-        aggressive: Boolean = false
-    ): String {
+        aggressive: Boolean = false,
+        lang: String = "auto"
+    ): String = transcribeAudioTurbo(apiKey, audio, preferredModel, deva, mode, target, vocab, typed, appName, aggressive, lang, preferSinglePass = false).text
+
+    /**
+     * Turbo single-pass native audio transcription + cleanup + translation.
+     * When [preferSinglePass] is true, tries the native multimodal model (gemini-4-hydrogen) first
+     * with thinkingBudget=0 so audio -> clean/translated text finishes in ONE round-trip.
+     * Falls back seamlessly to gemini-transcribe-1 (which sets singlePassComplete=false so Stage 2 runs).
+     */
+    fun transcribeAudioTurbo(
+        apiKey: String,
+        audio: ByteArray,
+        preferredModel: String,
+        deva: Boolean,
+        mode: String,
+        target: String,
+        vocab: List<String>,
+        typed: String,
+        appName: String = "",
+        aggressive: Boolean = false,
+        lang: String = "auto",
+        preferSinglePass: Boolean = true
+    ): AudioResult {
         val mime = if (isWav(audio)) "audio/wav" else "audio/mp4"
         val b64 = Base64.encodeToString(audio, Base64.NO_WRAP)
 
-        val prompt = Prompts.geminiAudioPrompt(deva, mode, target, vocab, typed, appName, aggressive)
+        val prompt = Prompts.geminiAudioPrompt(deva, mode, target, vocab, typed, appName, aggressive, lang)
 
         val payload = JSONObject().apply {
             put("contents", JSONArray().put(JSONObject().apply {
@@ -177,20 +205,21 @@ object Gemini {
             })
         }
 
+        val chain = if (preferSinglePass) audioTurboModelsToTry(preferredModel) else audioModelsToTry(preferredModel)
         var last: GroqError? = null
-        for (m in audioModelsToTry(preferredModel)) {
+        for (m in chain) {
             try {
                 val out = postFast(apiKey, m, payload, disableThinking = true)
-                if (out.isNotBlank()) return out
+                if (out.isNotBlank()) return AudioResult(out, singlePassComplete = (m != TRANSCRIBE_MODEL))
             } catch (e: GroqError) {
                 last = e
                 if (e.auth) throw e
-                if (e.modelGone || e.code == 429 || (m == TRANSCRIBE_MODEL && (e.code == 400 || e.code in 500..599))) continue
+                if (e.modelGone || e.code == 429 || e.code == 400 || e.code in 500..599) continue
                 throw e
             }
         }
         if (last != null) throw last
-        return ""
+        return AudioResult("", false)
     }
 
     /** Dedicated Step-2 text generation for Prompt Builder, Direct AI Write, and Ultra Aggressive rewrite. */

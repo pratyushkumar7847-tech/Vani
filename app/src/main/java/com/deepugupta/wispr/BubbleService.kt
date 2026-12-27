@@ -55,6 +55,9 @@ class BubbleService : AccessibilityService() {
     private lateinit var inserter: Inserter
     private lateinit var panel: Panel
     private var failedId: String? = null
+    // Idempotent session guard: prevents duplicate insertion for the same recording ID on retry/callback races
+    private val deliveredSessionIds = LinkedHashSet<String>()
+    private var liveSession: Engine.LiveSession? = null
     private var pasteText: String? = null
     private var imeTop = 0
     private var yOff = Int.MIN_VALUE
@@ -319,8 +322,16 @@ class BubbleService : AccessibilityService() {
         if (store.apiKey.isBlank() && store.geminiKey.isBlank() && store.geminiKey2.isBlank() && store.geminiKey3.isBlank()) { hold = false; toast("Open Wispr and add your Groq or Gemini key first"); openApp(null); return }
         inserter.remember()
         goForeground()
-        Engine.io { Gemini.prewarm() }
-        if (!recorder.start()) {
+        Engine.prewarmAll(this)
+        val focusedStart = inserter.focusedEditable()
+        val startPkg = focusedStart?.packageName?.toString().orEmpty()
+        val startTyped = if (startPkg == "com.termux") "" else focusedStart?.takeIf { !it.isPassword && !it.isShowingHintText && !numeric(it) }?.text?.toString().orEmpty()
+        val startApp = startPkg.substringAfterLast('.')
+        val sess = Engine.beginLiveSession(this, startTyped, startApp)
+        liveSession = sess
+        if (!recorder.startStreaming { idx, wav -> sess.pushChunk(idx, wav) }) {
+            sess.cancel()
+            liveSession = null
             stopFg()
             hold = false
             toast("Mic is busy in another app")
@@ -340,33 +351,35 @@ class BubbleService : AccessibilityService() {
     private fun stopRec() {
         if (st != St.REC) return
         stopTimers()
-        val f = recorder.stop()
+        val tail = recorder.stopStream()
+        val sess = liveSession
+        liveSession = null
         stopFg()
         Beep.play(this, false)
-        if (f == null) {
+        if (tail == null) {
+            sess?.cancel()
             toast("Too short. Speak a little longer.")
             setState(St.IDLE)
             evaluate()
             return
         }
-        if (recorder.silent) {
-            f.delete()
+        if (recorder.silent && tail.totalChunksEmitted == 0) {
+            sess?.cancel()
+            tail.fallbackFile?.delete()
             toast("The mic gave only silence. Close other apps using the mic, then try again.")
             setState(St.IDLE)
             evaluate()
             return
         }
         setState(St.WORK)
-        val focused = inserter.focusedEditable()
-        val focusedPkg = focused?.packageName?.toString().orEmpty()
-        val typed = if (focusedPkg == "com.termux") "" else focused?.takeIf { !it.isPassword && !it.isShowingHintText && !numeric(it) }?.text?.toString().orEmpty()
-        val appName = focusedPkg.substringAfterLast('.')
-        Engine.submit(this, f, typed, { m -> toast(m) }, { ok, text, id -> onResult(ok, text, id) }, appName)
+        Engine.finishLiveSession(this, sess, tail, { m -> toast(m) }, { ok, text, id -> onResult(ok, text, id) })
     }
 
     private fun cancelRec() {
         if (st != St.REC) return
         stopTimers()
+        liveSession?.cancel()
+        liveSession = null
         recorder.cancel()
         stopFg()
         setState(St.IDLE)
@@ -392,6 +405,16 @@ class BubbleService : AccessibilityService() {
 
     private fun onResult(ok: Boolean, text: String, id: String) {
         if (ok) {
+            if (id.isNotEmpty()) {
+                if (!deliveredSessionIds.add(id)) {
+                    done()
+                    return
+                }
+                if (deliveredSessionIds.size > 64) {
+                    val it = deliveredSessionIds.iterator()
+                    if (it.hasNext()) { it.next(); it.remove() }
+                }
+            }
             failedId = null
             Notif.cancelFail(this)
             when (text.trim()) {

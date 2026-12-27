@@ -36,6 +36,7 @@ class MainActivity : Activity() {
     private lateinit var web: WebView
     private lateinit var store: Store
     private val recorder by lazy { Recorder(applicationContext) }
+    private var liveSession: Engine.LiveSession? = null
     private val onStoreChange: () -> Unit = { js("window.WisprHistoryChanged&&WisprHistoryChanged()") }
     private val onUpdate: (String) -> Unit = { s -> js("window.WisprUpdate&&WisprUpdate(${JSONObject.quote(s)})") }
     private var fromBubble = false
@@ -445,9 +446,11 @@ class MainActivity : Activity() {
                 return false
             }
             if (recorder.isRecording) return true
-            Engine.io { Gemini.prewarm() }
-            val ok = recorder.start()
-            if (ok) Beep.play(this@MainActivity, true)
+            Engine.prewarmAll(this@MainActivity)
+            val sess = Engine.beginLiveSession(this@MainActivity, "", "Vani")
+            liveSession = sess
+            val ok = recorder.startStreaming { idx, wav -> sess.pushChunk(idx, wav) }
+            if (ok) Beep.play(this@MainActivity, true) else { sess.cancel(); liveSession = null }
             return ok
         }
 
@@ -456,17 +459,20 @@ class MainActivity : Activity() {
 
         @JavascriptInterface
         fun stopRec(id: String) {
-            val f = recorder.stop()
+            val tail = recorder.stopStream()
+            val sess = liveSession
+            liveSession = null
             Beep.play(this@MainActivity, false)
-            if (f == null) {
+            if (tail == null) {
+                sess?.cancel()
                 cb(id, false, "Too short. Hold on a moment longer.")
                 return
             }
-            Engine.submit(this@MainActivity, f, "", { m -> status(id, m) }, { ok, text, _ -> cb(id, ok, text) })
+            Engine.finishLiveSession(this@MainActivity, sess, tail, { m -> status(id, m) }, { ok, text, _ -> cb(id, ok, text) })
         }
 
         @JavascriptInterface
-        fun cancelRec() { recorder.cancel() }
+        fun cancelRec() { liveSession?.cancel(); liveSession = null; recorder.cancel() }
 
         @JavascriptInterface
         fun getHistory(): String = store.historyJson()

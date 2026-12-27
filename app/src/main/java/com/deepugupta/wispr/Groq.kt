@@ -52,6 +52,14 @@ object Groq {
         .retryOnConnectionFailure(true)
         .build()
 
+    /** Fire-and-forget TLS socket warm-up called when recording starts. */
+    fun prewarm(base: String = DEFAULT_BASE) {
+        runCatching {
+            val req = Request.Builder().url(base).head().build()
+            http.newCall(req).execute().close()
+        }
+    }
+
     fun normalizeBase(baseUrl: String?): String {
         val t = baseUrl?.trim().orEmpty()
         if (t.isEmpty()) return DEFAULT_BASE
