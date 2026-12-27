@@ -1,0 +1,260 @@
+/*
+ * Gemini Native Audio bridge added for ALWAYSWISPR (Groq + Gemini Plus Mode)
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package com.deepugupta.wispr
+
+import android.util.Base64
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+
+object Gemini {
+    const val TRANSCRIBE_MODEL = "gemini-transcribe-1"
+    const val DEFAULT_MODEL = "gemini-4-hydrogen"
+    const val FALLBACK_MODEL = "gemini-3.8-flash"
+    const val LITE_FALLBACK_MODEL = "gemini-3.5-flash-lite"
+    private const val BASE = "https://generativelanguage.googleapis.com/v1beta/models/"
+    private val JSON_TYPE = "application/json".toMediaType()
+
+    private val http: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
+        .callTimeout(18, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .build()
+
+    /** Fire-and-forget TLS socket warm-up called when recording starts so upload is instant. */
+    fun prewarm() {
+        runCatching {
+            val req = Request.Builder().url("https://generativelanguage.googleapis.com/").head().build()
+            http.newCall(req).execute().close()
+        }
+    }
+
+    private fun postFast(apiKey: String, model: String, payload: JSONObject, disableThinking: Boolean): String {
+        if (disableThinking) {
+            val cfg = payload.optJSONObject("generationConfig")
+            if (cfg != null) cfg.put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
+            try {
+                return postGenerate(apiKey, model, payload)
+            } catch (e: GroqError) {
+                // Gracefully fall back if a specific model rejects thinkingConfig
+                if (e.code == 400 && (e.message ?: "").contains("thinking", ignoreCase = true)) {
+                    cfg?.remove("thinkingConfig")
+                    return postGenerate(apiKey, model, payload)
+                }
+                throw e
+            }
+        }
+        return postGenerate(apiKey, model, payload)
+    }
+
+    fun cleanKey(input: String): String =
+        input.replace(Regex("[\\s\\u200B-\\u200F\\u2060\\uFEFF\\u00A0\"'`\\u201C\\u201D\\u2018\\u2019<>]"), "")
+            .filter { it.code in 33..126 }
+
+    fun modelsToTry(preferred: String): List<String> =
+        listOf(preferred.trim().ifEmpty { DEFAULT_MODEL }, DEFAULT_MODEL, FALLBACK_MODEL, LITE_FALLBACK_MODEL).distinct()
+
+    fun audioModelsToTry(preferred: String): List<String> =
+        listOf(TRANSCRIBE_MODEL, preferred.trim().ifEmpty { DEFAULT_MODEL }, DEFAULT_MODEL, FALLBACK_MODEL, LITE_FALLBACK_MODEL).distinct()
+
+    private fun extractText(body: String): String {
+        val json = JSONObject(body)
+        val cands = json.optJSONArray("candidates") ?: return ""
+        if (cands.length() == 0) return ""
+        val parts = cands.getJSONObject(0).optJSONObject("content")?.optJSONArray("parts") ?: return ""
+        val sb = StringBuilder()
+        for (i in 0 until parts.length()) {
+            val p = parts.getJSONObject(i)
+            if (!p.optBoolean("thought", false) && p.has("text")) {
+                sb.append(p.getString("text"))
+            }
+        }
+        return sb.toString().trim()
+    }
+
+    private fun postGenerate(apiKey: String, model: String, payload: JSONObject): String {
+        val url = "$BASE$model:generateContent?key=$apiKey"
+        val req = Request.Builder()
+            .url(url)
+            .post(payload.toString().toRequestBody(JSON_TYPE))
+            .build()
+        val (code, body) = try {
+            http.newCall(req).execute().use { r -> r.code to r.body.string() }
+        } catch (e: IOException) {
+            throw GroqError("Couldn't reach Gemini. Check your internet.", true)
+        }
+        if (code in 200..299) return extractText(body)
+        val apiMsg = runCatching {
+            JSONObject(body).optJSONObject("error")?.optString("message")
+        }.getOrNull().orEmpty().take(110)
+        val low = apiMsg.lowercase()
+        throw when {
+            code == 401 || (code == 400 && low.contains("api key")) ->
+                GroqError("Gemini didn't accept this key ($code). ${apiMsg.ifBlank { "Check your key in Google AI Studio." }}", false, auth = true, code = code)
+            code == 403 ->
+                GroqError("Gemini blocked the request (403). ${apiMsg.ifBlank { "Check key permissions." }}", false, auth = true, code = code)
+            code == 429 ->
+                GroqError("Gemini rate limit hit, falling back…", true, code = code)
+            code == 404 || low.contains("not found") || low.contains("deprecated") ->
+                GroqError(apiMsg.ifBlank { "Gemini model unavailable: $model" }, false, modelGone = true, code = code)
+            code == 408 || code in 500..599 ->
+                GroqError("Gemini is busy right now.", true, code = code)
+            else ->
+                GroqError(apiMsg.ifBlank { "Gemini error $code" }, false, code = code)
+        }
+    }
+
+    /** Lightweight key check (sends a tiny text ping, no audio upload needed). */
+    fun verify(apiKey: String, preferredModel: String = DEFAULT_MODEL) {
+        val payload = JSONObject().apply {
+            put("contents", JSONArray().put(JSONObject().apply {
+                put("parts", JSONArray().put(JSONObject().put("text", "Reply with OK")))
+            }))
+            put("generationConfig", JSONObject().apply {
+                put("maxOutputTokens", 4)
+                put("temperature", 0.0)
+            })
+        }
+        var last: GroqError? = null
+        for (m in modelsToTry(preferredModel)) {
+            try {
+                postGenerate(apiKey, m, payload)
+                return
+            } catch (e: GroqError) {
+                if (e.auth) throw e
+                last = e
+                if (e.modelGone || e.code == 429) continue
+                throw e
+            }
+        }
+        throw last ?: GroqError("Couldn't verify Gemini key.", false)
+    }
+
+    private fun isWav(audio: ByteArray): Boolean =
+        audio.size >= 4 && audio[0] == 'R'.code.toByte() && audio[1] == 'I'.code.toByte() &&
+            audio[2] == 'F'.code.toByte() && audio[3] == 'F'.code.toByte()
+
+    /** Direct native audio transcription + cleanup in one pass (gives Gemini-app accuracy). */
+    fun transcribeAudio(
+        apiKey: String,
+        audio: ByteArray,
+        preferredModel: String,
+        deva: Boolean,
+        mode: String,
+        target: String,
+        vocab: List<String>,
+        typed: String,
+        appName: String = "",
+        aggressive: Boolean = false
+    ): String {
+        val mime = if (isWav(audio)) "audio/wav" else "audio/mp4"
+        val b64 = Base64.encodeToString(audio, Base64.NO_WRAP)
+
+        val prompt = Prompts.geminiAudioPrompt(deva, mode, target, vocab, typed, appName, aggressive)
+
+        val payload = JSONObject().apply {
+            put("contents", JSONArray().put(JSONObject().apply {
+                put("parts", JSONArray().apply {
+                    put(JSONObject().put("text", prompt))
+                    put(JSONObject().put("inline_data", JSONObject().apply {
+                        put("mime_type", mime)
+                        put("data", b64)
+                    }))
+                })
+            }))
+            put("generationConfig", JSONObject().apply {
+                put("temperature", 0.0)
+                put("maxOutputTokens", 2048)
+            })
+        }
+
+        var last: GroqError? = null
+        for (m in audioModelsToTry(preferredModel)) {
+            try {
+                val out = postFast(apiKey, m, payload, disableThinking = true)
+                if (out.isNotBlank()) return out
+            } catch (e: GroqError) {
+                last = e
+                if (e.auth) throw e
+                if (e.modelGone || e.code == 429 || (m == TRANSCRIBE_MODEL && (e.code == 400 || e.code in 500..599))) continue
+                throw e
+            }
+        }
+        if (last != null) throw last
+        return ""
+    }
+
+    /** Dedicated Step-2 text generation for Prompt Builder, Direct AI Write, and Ultra Aggressive rewrite. */
+    fun generateText(
+        apiKey: String,
+        preferredModel: String,
+        systemInstruction: String,
+        userText: String,
+        temperature: Double = 0.25,
+        disableThinking: Boolean = false
+    ): String {
+        val payload = JSONObject().apply {
+            put("systemInstruction", JSONObject().apply {
+                put("parts", JSONArray().put(JSONObject().put("text", systemInstruction)))
+            })
+            put("contents", JSONArray().put(JSONObject().apply {
+                put("parts", JSONArray().put(JSONObject().put("text", userText)))
+            }))
+            put("generationConfig", JSONObject().apply {
+                put("temperature", temperature)
+                put("maxOutputTokens", 2048)
+            })
+        }
+        var last: GroqError? = null
+        for (m in modelsToTry(preferredModel)) {
+            try {
+                val out = postFast(apiKey, m, payload, disableThinking)
+                if (out.isNotBlank()) return out
+            } catch (e: GroqError) {
+                last = e
+                if (e.auth) throw e
+                if (e.modelGone || e.code == 429) continue
+                throw e
+            }
+        }
+        if (last != null) throw last
+        return ""
+    }
+
+    /** Voice Edit Mode via Gemini (used when Groq key is absent or busy). */
+    fun editText(apiKey: String, preferredModel: String, selectedText: String, voiceCommand: String): String {
+        val prompt = Prompts.COMMAND_MODE + "\n\nSELECTED_TEXT:\n$selectedText\n\nVOICE_COMMAND:\n$voiceCommand"
+        val payload = JSONObject().apply {
+            put("contents", JSONArray().put(JSONObject().apply {
+                put("parts", JSONArray().put(JSONObject().put("text", prompt)))
+            }))
+            put("generationConfig", JSONObject().apply {
+                put("temperature", 0.1)
+                put("maxOutputTokens", 2048)
+            })
+        }
+        var last: GroqError? = null
+        for (m in modelsToTry(preferredModel)) {
+            try {
+                val out = postGenerate(apiKey, m, payload)
+                if (out.isNotBlank()) return out
+            } catch (e: GroqError) {
+                last = e
+                if (e.auth) throw e
+                if (e.modelGone || e.code == 429) continue
+                throw e
+            }
+        }
+        if (last != null) throw last
+        return selectedText
+    }
+}

@@ -1,0 +1,50 @@
+name: Build Vani APK
+
+on:
+  push:
+    branches: [ "main", "master" ]
+  workflow_dispatch:
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Java 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          accept-android-sdk-licenses: true
+          log-accepted-android-sdk-licenses: false
+          packages: "platform-tools platforms;android-37.0 build-tools;37.0.0"
+
+      - name: Gradle 9.9.1
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: "9.9.1"
+
+      - name: Build Vani APKs (Orb + Keyboard)
+        env:
+          WISPR_REPO: ${{ github.repository }}
+          WISPR_SELF_UPDATE: "false"
+        run: gradle :app:assembleFullRelease :app:assembleKeyboardRelease --no-daemon --stacktrace
+
+      - name: Collect APKs
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/full/release/app-full-release.apk dist/Vani-Orb.apk
+          cp app/build/outputs/apk/keyboard/release/app-keyboard-release.apk dist/Vani-Keyboard.apk
+
+      - name: Upload Vani APKs
+        uses: actions/upload-artifact@v6
+        with:
+          name: Vani-APK
+          path: dist/*.apk

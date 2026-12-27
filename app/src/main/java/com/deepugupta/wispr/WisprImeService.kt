@@ -1,0 +1,706 @@
+/*
+ * Wispr by Deepu Gupta
+ * Copyright 2026 Deepu Gupta
+ * Licensed under the Apache License, Version 2.0 (see LICENSE).
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package com.deepugupta.wispr
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.Intent
+import android.content.res.Configuration
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.inputmethodservice.InputMethodService
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.text.InputType
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowInsets
+import android.view.WindowManager
+import android.view.WindowInsetsController
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.webkit.JavascriptInterface
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.ImageView
+import android.widget.ImageButton
+import android.view.inputmethod.ExtractedTextRequest
+import android.graphics.Typeface
+import androidx.webkit.WebViewAssetLoader
+import org.json.JSONObject
+import org.json.JSONTokener
+
+/**
+ * Wispr Voice Keyboard (IME) for Android — zero Accessibility required.
+ *  - Tap the glowing orange Orb: compact luminous orange silk-ribbon mesh waveform -> transcribes, cleans & types directly.
+ *  - Hold the Orb (or tap "✦ Menu"): opens the full Mini Window (Modes, Hindi/Hinglish, Edit text, AI models, AI chat)
+ *    right inside the keyboard with direct text insertion via InputConnection.
+ */
+class WisprImeService : InputMethodService() {
+    private val h = Handler(Looper.getMainLooper())
+    private lateinit var store: Store
+    private lateinit var recorder: Recorder
+    private var recording = false
+    private var busy = false
+    private var panelOpen = false
+    private var navInset = 0
+    private var statusView: TextView? = null
+    private var retryKey: TextView? = null
+    private var modeButtons: List<Pair<String, TextView>> = emptyList()
+    private var orb: BubbleView? = null
+    private var keyboardBox: LinearLayout? = null
+    private var sideKeys: List<View> = emptyList()
+    private var panelBox: FrameLayout? = null
+    private var panelWeb: WebView? = null
+
+    private val levelRun = object : Runnable {
+        override fun run() {
+            if (!recording) return
+            orb?.pushLevel(recorder.level())
+            h.postDelayed(this, 40)
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        activeInstance = this
+        store = Store.get(applicationContext)
+        recorder = Recorder(applicationContext)
+    }
+
+    override fun onCreateInputView(): View {
+        val c = colors()
+        val outer = FrameLayout(this).apply {
+            setBackgroundColor(c.bg)
+            // Android 15+ draws the keyboard behind the navigation bar: keep the bottom row above it.
+            reserveNavBar(this, 0)
+            setOnApplyWindowInsetsListener { v, insets ->
+                @Suppress("DEPRECATION")
+                reserveNavBar(v, insets.systemWindowInsetBottom)
+                insets
+            }
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+        }
+        keyboardBox = box
+
+        // Back to typing, modes, mini window
+        val modes = LinearLayout(this).apply {
+            background = round(c.key, 12)
+            setPadding(dp(3), dp(3), dp(3), dp(3))
+        }
+        modeButtons = listOf("write" to "Write", "polish" to "Polish", "translate" to "Translate").map { (id, label) ->
+            id to TextView(this).apply {
+                text = label
+                gravity = Gravity.CENTER
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                setOnClickListener { store.put("mode", id); showMode() }
+                pressable()
+                modes.addView(this, LinearLayout.LayoutParams(0, dp(36), 1f))
+            }
+        }
+        val top = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        val back = LinearLayout(this).apply {
+            gravity = Gravity.CENTER
+            background = round(c.strong, 14)
+            contentDescription = "Switch to your typing keyboard"
+            setOnClickListener { switchKeyboard() }
+            pressable()
+            addView(ImageView(context).apply { setImageResource(R.drawable.kb_keyboard); setColorFilter(c.onStrong) }, dp(22), dp(22))
+            addView(TextView(context).apply {
+                text = "ABC"
+                setTextColor(c.onStrong)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                typeface = Typeface.DEFAULT_BOLD
+                setPadding(dp(6), 0, 0, 0)
+            })
+        }
+        top.addView(back, LinearLayout.LayoutParams(dp(76), dp(42)).apply { marginEnd = dp(6) })
+        top.addView(modes, LinearLayout.LayoutParams(0, dp(42), 1f))
+        top.addView(iconKey(R.drawable.kb_window, "All features", c.key, c.ink) { if (!recording && !busy) openMiniPanel("home") },
+            LinearLayout.LayoutParams(dp(42), dp(42)).apply { marginStart = dp(6) })
+        box.addView(top)
+        showMode()
+
+        statusView = TextView(this).apply {
+            text = "Tap the orb and speak"
+            gravity = Gravity.CENTER
+            maxLines = 2
+            setTextColor(c.hint)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+        }
+        retryKey = TextView(this).apply {
+            text = "↻ Retry"
+            gravity = Gravity.CENTER
+            setTextColor(c.onStrong)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            typeface = Typeface.DEFAULT_BOLD
+            background = round(c.strong, 15)
+            setPadding(dp(14), 0, dp(14), 0)
+            visibility = View.GONE
+            pressable()
+        }
+        val status = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        status.addView(statusView, LinearLayout.LayoutParams(0, -1, 1f))
+        status.addView(retryKey, LinearLayout.LayoutParams(-2, dp(30)))
+        box.addView(status, LinearLayout.LayoutParams(-1, dp(34)))
+
+        // Edit | orb | delete. The orb and its recording pill are the same view the floating orb uses.
+        val stage = FrameLayout(this)
+        val edit = iconKey(R.drawable.kb_edit, "Edit text", c.key, c.ink) { if (!recording && !busy) openMiniPanel("edit") }
+        val delete = iconKey(R.drawable.kb_backspace, "Delete", c.key, c.ink) { sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL) }
+        sideKeys = listOf(edit, delete)
+        stage.addView(edit, FrameLayout.LayoutParams(dp(56), dp(48), Gravity.START or Gravity.CENTER_VERTICAL))
+        stage.addView(delete, FrameLayout.LayoutParams(dp(56), dp(48), Gravity.END or Gravity.CENTER_VERTICAL))
+        orb = BubbleView(this).apply {
+            var downX = 0f
+            setOnTouchListener { v, e ->
+                if (e.action == MotionEvent.ACTION_DOWN) downX = e.x
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> v.press(true)
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> v.press(false)
+                }
+                false
+            }
+            setOnClickListener {
+                when {
+                    busy -> {}
+                    !recording -> startRecording()
+                    zoneAt(downX) == BubbleView.Zone.CANCEL -> cancelRecording()
+                    zoneAt(downX) == BubbleView.Zone.DONE -> stopAndDictate()
+                }
+            }
+        }
+        stage.addView(orb, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+        box.addView(stage, LinearLayout.LayoutParams(-1, dp(68)))
+
+        // Theme | space | enter
+        val bottom = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        bottom.addView(iconKey(R.drawable.kb_theme, "Dark or light keyboard", c.key, c.ink) { toggleTheme() },
+            LinearLayout.LayoutParams(0, dp(52), 0.8f))
+        val space = TextView(this).apply {
+            text = "space"
+            gravity = Gravity.CENTER
+            setTextColor(c.ink)
+            background = round(c.key, 14)
+            setOnClickListener { currentInputConnection?.commitText(" ", 1) }
+            pressable()
+        }
+        bottom.addView(space, LinearLayout.LayoutParams(0, dp(52), 2.4f).apply { marginStart = dp(6); marginEnd = dp(6) })
+        bottom.addView(iconKey(R.drawable.kb_enter, "Enter", c.key, c.ink) { sendKeyChar('\n') }, LinearLayout.LayoutParams(0, dp(52), 0.8f))
+        box.addView(bottom, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+
+        panelBox = FrameLayout(this).apply { visibility = View.GONE }
+        panelWeb?.destroy()
+        panelWeb = null
+        panelOpen = false
+
+        outer.addView(box, FrameLayout.LayoutParams(-1, -2))
+        outer.addView(panelBox, FrameLayout.LayoutParams(-1, dp(360)))
+        return outer
+    }
+
+    /**
+     * Android 15+ draws the keyboard behind the navigation bar, so the last row needs room below it.
+     * After the screen was off the reported inset can be 0 or come too late: keep the largest one seen,
+     * and never less than the system's own bar height.
+     */
+    private fun reserveNavBar(v: View, reported: Int) {
+        if (Build.VERSION.SDK_INT < 35) return
+        val bar = getSystemService(WindowManager::class.java).maximumWindowMetrics.windowInsets
+            .getInsetsIgnoringVisibility(WindowInsets.Type.navigationBars()).bottom
+        navInset = if (bar == 0) reported else maxOf(navInset, reported, bar) // 0: the bar is at the side
+        if (v.paddingBottom != navInset) {
+            v.setPadding(0, 0, 0, navInset)
+            v.post { v.requestLayout() }
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        navInset = 0 // turned or navigation mode changed
+        super.onConfigurationChanged(newConfig)
+    }
+
+    /** Puts the keys back exactly: an animation cut short by the screen going off must not leave them hidden. */
+    private fun settle() {
+        panelOpen = false
+        panelBox?.animate()?.cancel()
+        panelBox?.visibility = View.GONE
+        keyboardBox?.apply { animate().cancel(); alpha = 1f; translationY = 0f; scaleX = 1f; scaleY = 1f; visibility = View.VISIBLE }
+    }
+
+    private class Palette(val bg: Int, val key: Int, val ink: Int, val hint: Int, val strong: Int, val onStrong: Int)
+
+    /** Dark by default, like Gboard. */
+    private fun colors(): Palette {
+        fun c(hex: String) = Color.parseColor(hex)
+        return if (store.bool("kbDark")) Palette(c("#1B1B1F"), c("#303036"), c("#F4F4F5"), c("#B4B4BC"), c("#F4F4F5"), c("#18181B"))
+        else Palette(c("#F1F2F4"), c("#FFFFFF"), c("#18181B"), c("#55555C"), c("#2B2B31"), c("#FFFFFF"))
+    }
+
+    /** Dark arrows on the light keyboard, light ones on the dark: the system's hide button must stay visible. */
+    private fun tintNavBar() {
+        if (Build.VERSION.SDK_INT < 30) return
+        val light = WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+        window.window?.insetsController?.setSystemBarsAppearance(if (store.bool("kbDark")) 0 else light, light)
+    }
+
+    override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
+        super.onStartInputView(info, restarting)
+        if (!restarting) settle()
+        keyboardBox?.rootView?.requestApplyInsets()
+        tintNavBar()
+    }
+
+    private fun toggleTheme() {
+        if (recording || busy) return
+        store.put("kbDark", !store.bool("kbDark"))
+        setInputView(onCreateInputView())
+        tintNavBar()
+    }
+
+    private fun showMode() {
+        val c = colors()
+        val mode = store.str("mode")
+        modeButtons.forEach { (id, b) ->
+            val on = id == mode
+            b.background = if (on) round(c.strong, 9) else null
+            b.setTextColor(if (on) c.onStrong else c.ink)
+            b.typeface = if (on) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+            b.isSelected = on
+        }
+    }
+
+    private fun round(color: Int, radius: Int) = GradientDrawable().apply { setColor(color); cornerRadius = dp(radius).toFloat() }
+
+    private fun iconKey(icon: Int, label: String, bg: Int, tint: Int, size: Int = 24, onClick: () -> Unit) =
+        ImageButton(this).apply {
+            setImageResource(icon)
+            setColorFilter(tint)
+            contentDescription = label
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            background = round(bg, 36)
+            // square-ish keys get softer corners, the round mic stays round
+            if (size == 24) background = round(bg, 14)
+            val box = if (size == 24) 42 else 72
+            val pad = dp((box - size) / 2)
+            setPadding(pad, dp(9), pad, dp(9))
+            if (size != 24) setPadding(pad, pad, pad, pad)
+            setOnClickListener { onClick() }
+        }.pressable()
+
+    private fun switchKeyboard() {
+        val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
+        if (!switchToPreviousInputMethod()) {
+            imm.showInputMethodPicker()
+        }
+    }
+
+    // ---------- Embedded Mini Window (Panel) ----------
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun ensurePanelWeb(tab: String): WebView {
+        panelWeb?.let { return it }
+        val loader = WebViewAssetLoader.Builder()
+            .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
+            .build()
+        val wv = WebView(this).apply {
+            setBackgroundColor(Color.TRANSPARENT)
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+            with(settings) {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                allowFileAccess = false
+                allowContentAccess = false
+                javaScriptCanOpenWindowsAutomatically = false
+                setSupportMultipleWindows(false)
+                setGeolocationEnabled(false)
+                mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            }
+            webViewClient = object : WebViewClient() {
+                override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
+                    loader.shouldInterceptRequest(request.url)
+
+                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                    val u = request.url
+                    if (u.host == HOST) return false
+                    if (u.scheme == "https") {
+                        runCatching {
+                            startActivity(Intent(Intent.ACTION_VIEW, u).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        }
+                    }
+                    return true
+                }
+            }
+            addJavascriptInterface(PanelBridge(), "WisprPanel")
+            loadUrl("https://$HOST/assets/web/panel.html#tab=$tab")
+        }
+        panelBox?.removeAllViews()
+        panelBox?.addView(wv)
+        panelWeb = wv
+        return wv
+    }
+
+    private fun openMiniPanel(tab: String) {
+        panelOpen = true
+        val loaded = panelWeb != null
+        ensurePanelWeb(tab)
+        keyboardBox?.visibility = View.GONE
+        panelBox?.visibility = View.VISIBLE
+        panelBox?.popIn()
+        if (loaded) panelJs("window.WisprPanelTab&&WisprPanelTab(${JSONObject.quote(tab)})")
+    }
+
+    private fun closeMiniPanel() {
+        panelOpen = false
+        panelBox?.popOut {
+            panelBox?.visibility = View.GONE
+            keyboardBox?.visibility = View.VISIBLE
+            keyboardBox?.popIn()
+            showMode()
+        }
+    }
+
+    private fun panelJs(code: String) {
+        h.post { panelWeb?.evaluateJavascript(code, null) }
+    }
+
+    private fun panelCb(id: String, ok: Boolean, data: String) =
+        panelJs("window.WisprCb&&WisprCb(${JSONObject.quote(id)},$ok,${JSONObject.quote(data)})")
+
+    private fun panelStatus(id: String, msg: String) =
+        panelJs("window.WisprStatus&&WisprStatus(${JSONObject.quote(id)},${JSONObject.quote(msg)})")
+
+    private fun commitDirect(text: String) {
+        if (text.isBlank()) return
+        val ic = currentInputConnection
+        if (ic != null) {
+            val before = ic.getTextBeforeCursor(1, 0)
+            val pad = if (!before.isNullOrEmpty() && !before.last().isWhitespace()) " " else ""
+            ic.commitText(pad + text, 1)
+            if (store.bool("autoCopy")) Clip.copy(applicationContext, text)
+            statusView?.text = "Typed ✓"
+        } else {
+            Clip.copy(applicationContext, text)
+            statusView?.text = "Copied to clipboard"
+        }
+    }
+
+    inner class PanelBridge {
+        @JavascriptInterface fun getSettings(): String = JSONObject(store.publicJson()).put("dark", store.bool("kbDark")).toString()
+
+        /** Edit works on the selection, else on the whole box: nothing can be typed inside a keyboard. */
+        @JavascriptInterface fun sourceText(): String {
+            val ic = currentInputConnection ?: return ""
+            if (secretBox()) return ""
+            val sel = ic.getSelectedText(0)
+            return if (!sel.isNullOrEmpty()) sel.toString()
+            else ic.getExtractedText(ExtractedTextRequest(), 0)?.text?.toString().orEmpty()
+        }
+
+        @JavascriptInterface fun replaceText(text: String) {
+            h.post {
+                closeMiniPanel()
+                val ic = currentInputConnection ?: return@post
+                if (ic.getSelectedText(0).isNullOrEmpty()) ic.performContextMenuAction(android.R.id.selectAll)
+                ic.commitText(text, 1)
+            }
+        }
+
+        @JavascriptInterface fun setSetting(k: String, v: String): Boolean {
+            val value = try { JSONTokener(v).nextValue() } catch (e: Exception) { return false }
+            val ok = store.putFromUi(k, value)
+            if (ok) h.post { showMode() }
+            return ok
+        }
+
+        @JavascriptInterface fun models(): String = Models.json(Models.liveIds)
+
+        @JavascriptInterface fun refreshModels() {
+            Engine.io {
+                try {
+                    val key = store.apiKey
+                    if (key.isBlank()) return@io
+                    val baseUrl = store.str("baseUrl").ifBlank { Groq.DEFAULT_BASE }
+                    val ids = Groq.listModels(key, baseUrl)
+                    Models.setLive(ids)
+                    panelJs("window.WisprPanelTab&&WisprPanelTab('home')")
+                } catch (_: Exception) {}
+            }
+        }
+
+        @JavascriptInterface fun hasTarget(): Boolean = currentInputConnection != null
+
+        @JavascriptInterface fun close() { h.post { closeMiniPanel() } }
+
+        @JavascriptInterface fun dictate() {
+            h.post {
+                closeMiniPanel()
+                h.postDelayed({ startRecording() }, 120)
+            }
+        }
+
+        @JavascriptInterface fun insert(text: String) {
+            h.post {
+                closeMiniPanel()
+                commitDirect(text)
+            }
+        }
+
+        @JavascriptInterface fun copy(text: String): Boolean = Clip.copy(applicationContext, text)
+
+        @JavascriptInterface fun chatHistory(): String = Assistant.historyJson()
+
+        @JavascriptInterface fun chat(text: String, id: String) {
+            Assistant.chat(
+                applicationContext,
+                text,
+                onStatus = { m -> panelStatus(id, m) },
+                done = { ok, out -> panelCb(id, ok, out) }
+            )
+        }
+
+        @JavascriptInterface fun editText(selected: String, cmd: String, id: String) {
+            val chosen = selected.ifBlank {
+                currentInputConnection?.getSelectedText(0)?.toString().orEmpty()
+            }
+            Engine.editText(
+                applicationContext,
+                chosen,
+                cmd,
+                onStatus = { m -> panelStatus(id, m) },
+                onDone = { ok, out -> panelCb(id, ok, out) }
+            )
+        }
+
+        @JavascriptInterface fun voiceStart(): Boolean {
+            if (!Perms.mic(applicationContext)) return false
+            if (recorder.isRecording) return true
+            val ok = recorder.start()
+            if (ok) Beep.play(applicationContext, true)
+            return ok
+        }
+
+        @JavascriptInterface fun voiceLevel(): Float = recorder.level()
+
+        @JavascriptInterface fun voiceStop(id: String) {
+            val f = recorder.stop()
+            Beep.play(applicationContext, false)
+            if (f == null) {
+                panelCb(id, false, "Too short. Speak a little longer.")
+                return
+            }
+            Assistant.transcribe(
+                applicationContext,
+                f,
+                onStatus = { m -> panelStatus(id, m) },
+                done = { ok, out -> panelCb(id, ok, out) }
+            )
+        }
+
+        @JavascriptInterface fun voiceCancel() { recorder.cancel() }
+
+        @JavascriptInterface fun sizePreset(preset: String) {
+            h.post {
+                val targetDp = when (preset) {
+                    "compact", "s" -> 280
+                    "tall", "l" -> 460
+                    else -> 360
+                }
+                panelBox?.layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    dp(targetDp)
+                )
+                panelBox?.requestLayout()
+            }
+        }
+
+        @JavascriptInterface fun keyboard() {
+            h.post {
+                closeMiniPanel()
+                switchKeyboard()
+            }
+        }
+
+        @JavascriptInterface fun openApp() {
+            h.post {
+                closeMiniPanel()
+                runCatching {
+                    startActivity(Intent(applicationContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }
+            }
+        }
+    }
+
+    // ---------- Dictation ----------
+    /** Orb, pill or spinning orb. The side keys make room for the pill. */
+    private fun show(mode: BubbleView.Mode) {
+        orb?.setMode(mode)
+        sideKeys.forEach {
+            val hide = mode == BubbleView.Mode.REC
+            if (!hide && it.visibility != View.VISIBLE) { it.alpha = 0f; it.animate().alpha(1f).setDuration(220) }
+            it.visibility = if (hide) View.INVISIBLE else View.VISIBLE
+        }
+    }
+
+    private fun openWispr(ask: String?) {
+        val i = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (ask != null) i.putExtra("ask", ask)
+        runCatching { startActivity(i) }
+    }
+
+    private fun startRecording() {
+        if (!Perms.mic(this)) {
+            statusView?.text = "Allow Microphone permission in the Wispr app first."
+            openWispr("mic")
+            return
+        }
+        if (store.apiKey.isBlank() && store.geminiKey.isBlank() && store.geminiKey2.isBlank() && store.geminiKey3.isBlank()) {
+            statusView?.text = "Add your Groq / API key in the Wispr app first."
+            openWispr(null)
+            return
+        }
+        if (!recorder.start()) {
+            statusView?.text = "Couldn't open microphone. Try again."
+            return
+        }
+        recording = true
+        retryKey?.visibility = View.GONE
+        Beep.play(this, true)
+        show(BubbleView.Mode.REC)
+        statusView?.text = "Listening… tap ✓ to type"
+        h.removeCallbacks(levelRun)
+        h.post(levelRun)
+    }
+
+    private fun cancelRecording() {
+        if (!recording) return
+        recording = false
+        h.removeCallbacks(levelRun)
+        recorder.cancel()
+        resetUi("Cancelled")
+    }
+
+    private fun stopAndDictate() {
+        if (!recording) return
+        recording = false
+        h.removeCallbacks(levelRun)
+        val file = recorder.stop()
+        Beep.play(this, false)
+        if (file == null) {
+            resetUi("Too short — speak a bit longer.")
+            return
+        }
+        if (recorder.silent) {
+            file.delete()
+            resetUi("The mic gave only silence. Close other apps using the mic, then try again.")
+            return
+        }
+        busy = true
+        show(BubbleView.Mode.WORK)
+        statusView?.text = "Writing it down…"
+        val appName = currentInputEditorInfo?.packageName.orEmpty().substringAfterLast('.')
+        Engine.submit(
+            applicationContext,
+            file,
+            typedSoFar(),
+            onStatus = { msg -> h.post { statusView?.text = msg } },
+            onDone = ::finishDictation,
+            appName = appName
+        )
+    }
+
+    private fun retryDictation(id: String) {
+        if (recording || busy) return
+        busy = true
+        retryKey?.visibility = View.GONE
+        show(BubbleView.Mode.WORK)
+        statusView?.text = "Writing it down…"
+        Engine.retry(applicationContext, id, onStatus = { msg -> h.post { statusView?.text = msg } }, onDone = ::finishDictation)
+    }
+
+    /** Types the result; a failed one keeps its audio, so offer Retry right here. */
+    private fun finishDictation(ok: Boolean, text: String, id: String) {
+        h.post {
+            busy = false
+            show(BubbleView.Mode.IDLE)
+            if (ok && text.isNotBlank()) {
+                commitDirect(text)
+                return@post
+            }
+            resetUi(text.ifBlank { "Didn't catch that. Try again." })
+            if (id.isNotEmpty()) retryKey?.apply {
+                setOnClickListener { retryDictation(id) }
+                visibility = View.VISIBLE
+            }
+        }
+    }
+
+    /** What is already in the box, so misheard words can be fixed to fit the topic. Never from password boxes. */
+    private fun secretBox(): Boolean {
+        val type = currentInputEditorInfo?.inputType ?: 0
+        val variation = type and InputType.TYPE_MASK_VARIATION
+        return when (type and InputType.TYPE_MASK_CLASS) {
+            InputType.TYPE_CLASS_TEXT -> variation == InputType.TYPE_TEXT_VARIATION_PASSWORD ||
+                variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD || variation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+            else -> true // numbers, phones, dates: nothing there helps with words
+        }
+    }
+
+    private fun typedSoFar(): String =
+        if (secretBox()) "" else currentInputConnection?.getTextBeforeCursor(400, 0)?.toString().orEmpty()
+
+    private fun resetUi(msg: String) {
+        show(BubbleView.Mode.IDLE)
+        statusView?.text = msg
+    }
+
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density + 0.5f).toInt()
+
+    override fun onFinishInputView(finishingInput: Boolean) {
+        settle()
+        super.onFinishInputView(finishingInput)
+    }
+
+    override fun onDestroy() {
+        if (activeInstance === this) activeInstance = null
+        h.removeCallbacks(levelRun)
+        panelWeb?.destroy()
+        panelWeb = null
+        if (recording) recorder.cancel()
+        super.onDestroy()
+    }
+
+    companion object {
+        private const val HOST = "appassets.androidplatform.net"
+        private val ACCENT = Color.parseColor("#1B3DE8")
+        @Volatile var activeInstance: WisprImeService? = null
+
+        /** Lets the floating Orb commit directly via InputConnection when Wispr Keyboard is active (works in Termux/terminals/games). */
+        fun commitFromOrb(text: String): Boolean {
+            val svc = activeInstance ?: return false
+            if (svc.currentInputEditorInfo == null) return false
+            val ic = svc.currentInputConnection ?: return false
+            return runCatching { ic.commitText(text, 1) }.getOrDefault(false)
+        }
+    }
+}
