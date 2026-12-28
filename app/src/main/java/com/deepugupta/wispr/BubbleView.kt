@@ -83,9 +83,9 @@ class BubbleView(ctx: Context) : View(ctx) {
     private var smoothAmp = 0f
 
     // 68dp side orb, 172x80dp transparent center stage for REC (NO pill bar / NO waveform layer)
-    private val orbBox get() = d(68f)
-    private val recW get() = d(172f)
-    private val recH get() = d(80f)
+    private val orbBox get() = d(74f)
+    private val recW get() = d(180f)
+    private val recH get() = d(86f)
 
     // Precomputed Fibonacci sphere points (x, y, z) + deterministic per-point hash rnd
     private val baseX = FloatArray(PARTICLES)
@@ -276,9 +276,9 @@ class BubbleView(ctx: Context) : View(ctx) {
         simTime += dt
 
         // Smooth voice amplitude envelope for REC mode (listening <-> speaking blend)
-        val ampEase = 1f - exp(-dt * 12f)
+        val ampEase = 1f - exp(-dt * if (targetAmp > smoothAmp) 18f else 9f)
         smoothAmp += (targetAmp - smoothAmp) * ampEase
-        targetAmp *= exp(-dt * 4.5f)
+        targetAmp *= exp(-dt * 7.5f)
 
         val cx = width / 2f
         val cy = height / 2f
@@ -294,7 +294,7 @@ class BubbleView(ctx: Context) : View(ctx) {
         mip1Canvas.drawBitmap(mip0Bitmap, mip0Rect, mip1Rect, blitPaint)
 
         val drawSize = if (expanded) {
-            d(78f) * (0.86f + 0.14f * reveal.coerceIn(0f, 1.10f)) * (1f + smoothAmp * 0.045f)
+            d(84f) * (0.88f + 0.12f * reveal.coerceIn(0f, 1.10f)) * (1f + smoothAmp * 0.03f)
         } else {
             min(width, height).toFloat() * reveal.coerceIn(0.2f, 1.0f)
         }
@@ -405,7 +405,7 @@ class BubbleView(ctx: Context) : View(ctx) {
             }
         }
 
-        val lerp = 1f - exp(-dt * 5.2f)
+        val lerp = 1f - exp(-dt * 9.0f)
         curRotY += (tRotY - curRotY) * lerp
         curRotX += (tRotX - curRotX) * lerp
         curAmp += (tAmp - curAmp) * lerp
@@ -453,7 +453,7 @@ class BubbleView(ctx: Context) : View(ctx) {
             0f
         }
         val scanPos = sin(simTime * 1.75f) * 0.92f
-        val voiceEnv = 0.55f + 0.45f * sin(simTime * 3.4f) * cos(simTime * 7.9f)
+        val voiceEnv = if (mode == Mode.REC) (0.28f + smoothAmp * 0.95f) else (0.55f + 0.45f * sin(simTime * 2.4f) * cos(simTime * 4.9f))
         val audioEnv = 0.65f + 0.35f * sin(simTime * 2.1f)
         val sizeScale = MIP0 / 240f
 
@@ -560,23 +560,23 @@ class BubbleView(ctx: Context) : View(ctx) {
     }
 
     private companion object {
-        const val PARTICLES = 2200
+        const val PARTICLES = 2850
         const val MAX_RIPPLES = 4
         const val MIP0 = 256
         const val MIP1 = 128
-        const val MIP0_ORB_R = 96f
+        const val MIP0_ORB_R = 104f
         const val FOV_RATIO = 5.266667f // exact 1.58 / 0.30 from qqin3/ripple-orb
-        const val DOT_BOOST = 1.28f     // keeps micro-dots razor crisp after 256->128->68dp mipmap
+        const val DOT_BOOST = 1.05f     // delicate crisp micro-dots matching qqin3/ripple-orb
 
         const val LX = -0.52f
         const val LY = -0.56f
         const val LZ = 0.645f
 
-        val P_THINKING = Preset(0.36f, 0.14f, 0.062f, 5.2f, 2.1f, 0.0f, 0.00f, 0.0f, 0.0f, 236f, 236f, 238f, 1.15f)
-        val P_SEARCHING = Preset(0.58f, -0.22f, 0.095f, 4.4f, 3.1f, 1.0f, 0.00f, 0.0f, 0.0f, 244f, 244f, 246f, 1.25f)
-        val P_LISTENING = Preset(0.24f, 0.06f, 0.072f, 9.8f, 4.3f, 0.0f, 1.00f, 0.0f, 0.0f, 238f, 240f, 244f, 1.18f)
-        val P_SPEAKING = Preset(0.44f, 0.10f, 0.105f, 6.6f, 5.0f, 0.0f, 0.25f, 1.0f, 0.0f, 248f, 248f, 250f, 1.28f)
-        val P_DONE = Preset(0.16f, 0.04f, 0.022f, 4.0f, 1.4f, 0.0f, 0.00f, 0.0f, 0.0f, 222f, 242f, 228f, 1.08f)
-        val P_ERROR = Preset(0.28f, -0.18f, 0.088f, 11.4f, 6.4f, 0.0f, 0.00f, 0.0f, 1.0f, 224f, 108f, 108f, 1.26f)
+        val P_THINKING = Preset(0.18f, 0.10f, 0.056f, 5.0f, 1.45f, 0.0f, 0.00f, 0.0f, 0.0f, 236f, 236f, 238f, 1.15f)
+        val P_SEARCHING = Preset(0.26f, -0.14f, 0.082f, 4.4f, 2.10f, 1.0f, 0.00f, 0.0f, 0.0f, 244f, 244f, 246f, 1.25f)
+        val P_LISTENING = Preset(0.16f, 0.06f, 0.062f, 8.6f, 2.25f, 0.0f, 1.00f, 0.0f, 0.0f, 238f, 240f, 244f, 1.18f)
+        val P_SPEAKING = Preset(0.20f, 0.08f, 0.088f, 6.4f, 2.65f, 0.0f, 0.30f, 0.85f, 0.0f, 248f, 248f, 250f, 1.28f)
+        val P_DONE = Preset(0.10f, 0.04f, 0.020f, 4.0f, 1.10f, 0.0f, 0.00f, 0.0f, 0.0f, 222f, 242f, 228f, 1.08f)
+        val P_ERROR = Preset(0.18f, -0.12f, 0.072f, 10.0f, 3.60f, 0.0f, 0.00f, 0.0f, 0.8f, 224f, 108f, 108f, 1.26f)
     }
 }

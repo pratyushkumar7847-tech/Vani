@@ -592,15 +592,15 @@ dialog.sheet::backdrop{background:rgba(23,23,12,.35)}
   const mhCtx = mipHalf.getContext("2d");
 
   const ORB_PRESETS = {
-    thinking:  { rotY: 0.36, rotX:  0.14, amp: 0.062, freq:  5.2, speed: 2.1, scan: 0.0, audio: 0.00, voice: 0.0, jitter: 0.0, r: 236, g: 236, b: 238, contrast: 1.15 },
-    searching: { rotY: 0.58, rotX: -0.22, amp: 0.095, freq:  4.4, speed: 3.1, scan: 1.0, audio: 0.00, voice: 0.0, jitter: 0.0, r: 244, g: 244, b: 246, contrast: 1.25 },
-    listening: { rotY: 0.24, rotX:  0.06, amp: 0.072, freq:  9.8, speed: 4.3, scan: 0.0, audio: 1.00, voice: 0.0, jitter: 0.0, r: 238, g: 240, b: 244, contrast: 1.18 },
-    speaking:  { rotY: 0.44, rotX:  0.10, amp: 0.105, freq:  6.6, speed: 5.0, scan: 0.0, audio: 0.25, voice: 1.0, jitter: 0.0, r: 248, g: 248, b: 250, contrast: 1.28 },
-    done:      { rotY: 0.16, rotX:  0.04, amp: 0.022, freq:  4.0, speed: 1.4, scan: 0.0, audio: 0.00, voice: 0.0, jitter: 0.0, r: 222, g: 242, b: 228, contrast: 1.08 },
-    error:     { rotY: 0.28, rotX: -0.18, amp: 0.088, freq: 11.4, speed: 6.4, scan: 0.0, audio: 0.00, voice: 0.0, jitter: 1.0, r: 224, g: 108, b: 108, contrast: 1.26 },
+    thinking:  { rotY: 0.18, rotX:  0.10, amp: 0.056, freq:  5.0, speed: 1.45, scan: 0.0, audio: 0.00, voice: 0.0, jitter: 0.0, r: 236, g: 236, b: 238, contrast: 1.15 },
+    searching: { rotY: 0.26, rotX: -0.14, amp: 0.082, freq:  4.4, speed: 2.10, scan: 1.0, audio: 0.00, voice: 0.0, jitter: 0.0, r: 244, g: 244, b: 246, contrast: 1.25 },
+    listening: { rotY: 0.16, rotX:  0.06, amp: 0.062, freq:  8.6, speed: 2.25, scan: 0.0, audio: 1.00, voice: 0.0, jitter: 0.0, r: 238, g: 240, b: 244, contrast: 1.18 },
+    speaking:  { rotY: 0.20, rotX:  0.08, amp: 0.088, freq:  6.4, speed: 2.65, scan: 0.0, audio: 0.30, voice: 0.85, jitter: 0.0, r: 248, g: 248, b: 250, contrast: 1.28 },
+    done:      { rotY: 0.10, rotX:  0.04, amp: 0.020, freq:  4.0, speed: 1.10, scan: 0.0, audio: 0.00, voice: 0.0, jitter: 0.0, r: 222, g: 242, b: 228, contrast: 1.08 },
+    error:     { rotY: 0.18, rotX: -0.12, amp: 0.072, freq: 10.0, speed: 3.60, scan: 0.0, audio: 0.00, voice: 0.0, jitter: 0.8, r: 224, g: 108, b: 108, contrast: 1.26 },
   };
   const ORB_KEYS = Object.keys(ORB_PRESETS.thinking);
-  const ORB_N = 2400, LX = -0.52, LY = -0.56, LZ = 0.645;
+  const ORB_N = 2850, LX = -0.52, LY = -0.56, LZ = 0.645;
   const golden = Math.PI * (3 - Math.sqrt(5));
   const orbPts = new Float32Array(ORB_N * 4);
   for (let i = 0; i < ORB_N; i++) {
@@ -649,7 +649,7 @@ dialog.sheet::backdrop{background:rgba(23,23,12,.35)}
     }
 
     const rawLvl = st === "rec" ? (levels.slice(-4).reduce((a, b) => a + b, 0) / 4) : 0;
-    orbVoice += (rawLvl - orbVoice) * (1 - Math.exp(-12 * dt));
+    orbVoice += (rawLvl - orbVoice) * (1 - Math.exp(-(rawLvl > orbVoice ? 18 : 9) * dt));
 
     const spMix = st === "rec" ? Math.max(0, Math.min(1, (orbVoice - 0.14) / 0.55)) : 0;
     const baseP = st === "work" ? ORB_PRESETS.searching
@@ -657,7 +657,7 @@ dialog.sheet::backdrop{background:rgba(23,23,12,.35)}
                 : st === "err" ? ORB_PRESETS.error
                 : st === "done" ? ORB_PRESETS.done
                 : ORB_PRESETS.thinking;
-    const lerp = 1 - Math.exp(-dt * 5.2);
+    const lerp = 1 - Math.exp(-dt * 9.0);
     for (let j = 0; j < ORB_KEYS.length; j++) {
       const k = ORB_KEYS[j];
       let tgtVal = baseP[k] + (st === "rec" ? (ORB_PRESETS.speaking[k] - baseP[k]) * spMix : 0);
@@ -683,11 +683,11 @@ dialog.sheet::backdrop{background:rgba(23,23,12,.35)}
 
     mfCtx.clearRect(0, 0, M_FULL, M_FULL);
     const cx = M_FULL * 0.5, cy = M_FULL * 0.5;
-    const baseRadius = M_FULL * 0.365;
+    const baseRadius = M_FULL * 0.40;
     const fov = baseRadius * 5.266667;
     const shakeX = orbCur.jitter > 0.05 ? Math.sin(orbTime * 42) * orbCur.jitter * (1.2 + orbPulse * 2.2) * (M_FULL / 240) : 0;
     const scanPos = Math.sin(orbTime * 1.75) * 0.92;
-    const voiceEnv = 0.55 + 0.45 * Math.sin(orbTime * 3.4) * Math.cos(orbTime * 7.9);
+    const voiceEnv = st === 'rec' ? (0.28 + orbVoice * 0.95) : (0.55 + 0.45 * Math.sin(orbTime * 2.4) * Math.cos(orbTime * 4.9));
     const audioEnv = 0.65 + 0.35 * Math.sin(orbTime * 2.1);
     const sizeScale = M_FULL / 240;
 
@@ -740,7 +740,7 @@ dialog.sheet::backdrop{background:rgba(23,23,12,.35)}
       const sc = fov / (fov - pz);
       const sx = cx + shakeX + x2 * radius * sc;
       const sy = cy + y2 * radius * sc;
-      const dotSize = (0.72 + lum * 0.72 + (rnd - 0.5) * 0.16) * sc * sizeScale * 1.15;
+      const dotSize = (0.72 + lum * 0.72 + (rnd - 0.5) * 0.16) * sc * sizeScale;
       (z2 < 0 ? backDots : frontDots).push({ sx, sy, size: dotSize, alpha });
     }
 
