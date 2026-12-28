@@ -651,7 +651,7 @@ class BubbleService : AccessibilityService() {
         if (raw.length >= 2 && raw.length <= 240 && !node.isPassword && !node.isEditable && node.childCount == 0) {
             val r = Rect()
             node.getBoundsInScreen(r)
-            val isTimeOnly = raw.matches(Regex("^\d{1,2}:\d{2}(\s?[APMapm]{2})?$"))
+            val isTimeOnly = raw.matches(Regex("""^\d{1,2}:\d{2}(\s?[APMapm]{2})?$"""))
             if (!isTimeOnly && r.width() > dp(48f) && r.height() > dp(14f) && r.top > dp(85f) && r.bottom < sh - dp(80f)) {
                 if (out.none { it.text == raw }) out.add(ScreenLine(raw, r))
             }
