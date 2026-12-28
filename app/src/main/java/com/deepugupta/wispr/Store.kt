@@ -316,7 +316,7 @@ class Store private constructor(private val app: Context) {
             "chatModel" to Models.DEFAULT_LLM, 
             "hold" to "panel", "explainIn" to "hinglish", "fixWrite" to true,
             "autoCopy" to true, "keepHist" to true, "sounds" to false, "spell" to "",
-            "dark" to false, "bubble" to true, "camPill" to false, "camPillLang" to "hi", "payPause" to true,
+            "dark" to false, "bubble" to true, "payPause" to true,
             "updates" to "auto"
         )
 
