@@ -32,11 +32,9 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * Vani v1.9.12 Best-of-Both 3D Orb:
- *  - Restores Vani's beloved original v1.4 PBR Normal-Lit Fibonacci orb
+ * Vani v1.9.13 Pure Original v1.4 PBR 3D Orb:
+ *  - Pure original v1.4 PBR Normal-Lit Fibonacci orb
  *    (radial #141824 obsidian core, Blinn-Phong specular, Fresnel rim sheen, 1600 micro-dots).
- *  - WORK state (right after tapping ✓): smooth hypnotic oblique Gaussian scanning wave ridge
- *    from qqin3/ripple-orb (MIT) rendered in Vani's exact PBR lighting.
  *  - Preserves Vani visualMode tints: 0=Monochrome Pearl, 1=Crimson Aggressive, 2=Ice Cyan Translate.
  */
 class BubbleView(ctx: Context) : View(ctx) {

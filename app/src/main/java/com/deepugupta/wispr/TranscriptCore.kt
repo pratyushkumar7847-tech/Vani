@@ -42,7 +42,18 @@ object TranscriptCore {
         "silence",
         "music",
         "applause",
-        "mbc"
+        "mbc",
+        "hello guys",
+        "hi guys",
+        "hey guys",
+        "hello everyone",
+        "hello friends",
+        "welcome back",
+        "welcome to my channel",
+        "namaste dosto",
+        "हेलो गाइस",
+        "हेलो दोस्तों",
+        "नमस्ते दोस्तों"
     )
 
     private val KNOWN_SUBTITLE_CREDITS = listOf(
@@ -212,7 +223,10 @@ object TranscriptCore {
         // Fallback when provider returned plain JSON without segments: only suppress exact subtitle credits
         // or classic YouTube outro hallucinations ("thanks for watching", "please subscribe").
         return isSubtitleCredit(text) || normalized in setOf(
-            "thanks for watching", "thank you for watching", "please subscribe", "like and subscribe"
+            "thanks for watching", "thank you for watching", "please subscribe", "like and subscribe",
+            "subscribe to my channel", "see you in the next video",
+            "hello guys", "hi guys", "hey guys", "welcome to my channel",
+            "namaste dosto", "हेलो गाइस", "हेलो दोस्तों", "नमस्ते दोस्तों"
         )
     }
 

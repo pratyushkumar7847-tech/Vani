@@ -310,6 +310,15 @@ object Engine {
     ) {
         val app = ctx.applicationContext
         val tStop = SystemClock.elapsedRealtime()
+        // Silence gate: if mic saw essentially zero acoustic energy, return NoSpeech cleanly
+        // instead of letting Whisper/ASR hallucinate phantom phrases ("Hello guys", etc.).
+        if (tail.peakLevel in 0f..0.0045f || (tail.peakLevel < 0.009f && tail.durationMs in 1L..2200L)) {
+            session?.cancel()
+            tail.fallbackFile?.delete()
+            android.util.Log.i("VaniPerf", "SilenceGate blocked silent clip peak=${tail.peakLevel} dur=${tail.durationMs}ms")
+            post { onDone(false, "Didn't catch any speech.", "") }
+            return
+        }
         if (tail.fallbackFile != null) {
             session?.cancel()
             val skipBoost = tail.peakLevel >= 0.14f && tail.durationMs < 8000L
@@ -592,11 +601,11 @@ object Engine {
             // Exact v18 2-Stage Pipeline:
             // Stage 1 (Audio): Key 1 (gemini-transcribe-1) -> Groq Whisper backup (if Groq key present)
             // Stage 2 (Clean - ALWAYS runs): Key 2 (gemini-4-hydrogen) -> Key 3 backup (gemini-4-hydrogen) -> Groq LLM
-            val audioGemKeys = if (key.isNotBlank()) {
-                listOf(st.geminiKey).filter { it.isNotBlank() }
-            } else {
-                listOf(st.geminiKey, st.geminiKey3, st.geminiKey2).filter { it.isNotBlank() }.distinct()
-            }
+            // v1.9.14: ALWAYS rotate all configured Gemini keys (Key 1 -> Key 3 -> Key 2)
+            // before ever falling back to Groq Whisper, even when a Groq key is configured.
+            val audioGemKeys = listOf(st.geminiKey, st.geminiKey3, st.geminiKey2)
+                .filter { it.isNotBlank() }
+                .distinct()
             val textGemKeys = preferHealthyGemKeys(
                 app,
                 listOf(st.geminiKey2, st.geminiKey3).filter { it.isNotBlank() }.distinct()
@@ -688,7 +697,7 @@ object Engine {
                     val lang = st.str("lang")
                     val prompt = whisperPrompt(st, lang)
                     raw = withRetry(app, onStatus) { transcribeAny(st, key, audio, lang, prompt, base) }
-                    if (raw.isBlank()) throw NoSpeech()
+                    if (raw.isBlank() || TranscriptCore.isHallucination(raw, null)) throw NoSpeech()
                     val r = raw
                     st.patchItem(id) { it.put("raw", r) }
                 }
