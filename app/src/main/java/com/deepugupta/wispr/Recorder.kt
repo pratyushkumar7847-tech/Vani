@@ -35,9 +35,10 @@ class Recorder(private val ctx: Context) {
     companion object {
         private const val SAMPLE_RATE = 16000
         private const val SPEECH_RMS = 0.016f
-        private const val MIN_CHUNK_SPEECH_MS = 2200L
-        private const val PAUSE_FLUSH_MS = 750L
-        private const val MAX_CHUNK_MS = 12000L
+        private const val MIN_CHUNK_SPEECH_MS = 1800L
+        private const val PAUSE_FLUSH_NORMAL_MS = 550L
+        private const val PAUSE_FLUSH_FAST_MS = 420L
+        private const val MAX_CHUNK_MS = 10000L
     }
 
     data class StreamTail(
@@ -193,8 +194,9 @@ class Recorder(private val ctx: Context) {
                 silenceAfterSpeechMs += frameMs
             }
 
-            val shouldFlush = (chunkSpeechMs >= MIN_CHUNK_SPEECH_MS && silenceAfterSpeechMs >= PAUSE_FLUSH_MS) ||
-                (chunkTotalMs >= MAX_CHUNK_MS && chunkSpeechMs >= 1000L)
+            val targetPauseMs = if (chunkSpeechMs >= 4500L) PAUSE_FLUSH_FAST_MS else PAUSE_FLUSH_NORMAL_MS
+            val shouldFlush = (chunkSpeechMs >= MIN_CHUNK_SPEECH_MS && silenceAfterSpeechMs >= targetPauseMs) ||
+                (chunkTotalMs >= MAX_CHUNK_MS && chunkSpeechMs >= 900L)
 
             if (shouldFlush) {
                 val snap: ShortArray = synchronized(pcmLock) {

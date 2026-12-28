@@ -16,6 +16,7 @@ import org.json.JSONObject
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutorCompletionService
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 
@@ -24,7 +25,7 @@ import java.util.concurrent.Future
  * -> Guarded LLM cleanup / Hinglish / Translate + Cooldown fallback -> custom spellings.
  */
 object Engine {
-    private val pool = Executors.newFixedThreadPool(4)
+    private val pool = Executors.newFixedThreadPool(6)
     private val main = Handler(Looper.getMainLooper())
     private val DELAYS = longArrayOf(1500, 3000, 6000, 10000, 15000)
     private val running: MutableSet<String> = ConcurrentHashMap.newKeySet()
@@ -163,16 +164,15 @@ object Engine {
     fun beginLiveSession(ctx: Context, typed: String = "", appName: String = ""): LiveSession =
         LiveSession(ctx.applicationContext, typed, appName)
 
-    /** Fast single-chunk transcription executed in background on each natural pause while speaking. */
-    private fun transcribeChunkFast(app: Context, audio: ByteArray, typed: String, appName: String): LiveSession.ChunkOut {
-        val st = Store.get(app)
-        val key = st.apiKey
-        val activeLang = st.str("lang")
-        val gemKeys = preferHealthyGemKeys(
-            app,
-            listOf(st.geminiKey, st.geminiKey2, st.geminiKey3).filter { it.isNotBlank() }.distinct(),
-            "audio"
-        )
+    private fun tryGeminiOnce(
+        app: Context,
+        st: Store,
+        gemKeys: List<String>,
+        audio: ByteArray,
+        typed: String,
+        appName: String,
+        activeLang: String
+    ): LiveSession.ChunkOut? {
         for (gKey in gemKeys) {
             try {
                 val res = Gemini.transcribeAudioTurbo(
@@ -202,6 +202,51 @@ object Engine {
             } catch (ge: GroqError) {
                 markGemKeyCooldown(app, gKey, "audio", ge)
             }
+        }
+        return null
+    }
+
+    /**
+     * Hedged Parallel Race Mode (v1.8):
+     * When BOTH Gemini and Groq keys are configured, launches both in parallel and returns
+     * whichever valid transcript finishes FIRST — canceling the slower task to slash tail latency.
+     */
+    private fun transcribeChunkFast(app: Context, audio: ByteArray, typed: String, appName: String): LiveSession.ChunkOut {
+        val st = Store.get(app)
+        val key = st.apiKey
+        val activeLang = st.str("lang")
+        val gemKeys = preferHealthyGemKeys(
+            app,
+            listOf(st.geminiKey, st.geminiKey2, st.geminiKey3).filter { it.isNotBlank() }.distinct(),
+            "audio"
+        )
+        // Race mode only when both engines exist (non-translate Write/Polish for best single-pass quality vs Groq speed)
+        val canRace = gemKeys.isNotEmpty() && key.isNotBlank() && st.str("mode") != "translate" && !st.bool("aggressive")
+        if (canRace) {
+            val ecs = ExecutorCompletionService<LiveSession.ChunkOut?>(pool)
+            val base = st.str("baseUrl").ifBlank { Groq.DEFAULT_BASE }
+            val prompt = whisperPrompt(st, activeLang)
+            val fGem = ecs.submit { tryGeminiOnce(app, st, gemKeys, audio, typed, appName, activeLang) }
+            val fGroq = ecs.submit {
+                val raw = runCatching { transcribeAny(st, key, audio, activeLang, prompt, base) }.getOrDefault("")
+                if (raw.isNotBlank()) LiveSession.ChunkOut(raw, singlePassComplete = false) else null
+            }
+            val futures = listOf(fGem, fGroq)
+            try {
+                repeat(2) {
+                    val res = runCatching { ecs.take().get() }.getOrNull()
+                    if (res != null && res.text.isNotBlank()) {
+                        futures.forEach { if (!it.isDone) runCatching { it.cancel(true) } }
+                        return res
+                    }
+                }
+            } finally {
+                futures.forEach { if (!it.isDone) runCatching { it.cancel(true) } }
+            }
+            return LiveSession.ChunkOut("", true)
+        }
+        if (gemKeys.isNotEmpty()) {
+            tryGeminiOnce(app, st, gemKeys, audio, typed, appName, activeLang)?.let { return it }
         }
         if (key.isNotBlank()) {
             val base = st.str("baseUrl").ifBlank { Groq.DEFAULT_BASE }
