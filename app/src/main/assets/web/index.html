@@ -583,7 +583,7 @@ dialog.sheet::backdrop{background:rgba(23,23,12,.35)}
   const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
   function drawWave(){}
 
-  /* Vani v1.9.7 Ripple Orb — ported from qqin3/ripple-orb (MIT License) */
+  /* Vani v1.9.13 Pure Original v1.4 PBR Normal-Lit 3D Fibonacci Ripple Orb */
   const orbC = $("orbC"), octx = orbC.getContext("2d");
   const M_FULL = 320, M_HALF = 160;
   const mipFull = document.createElement("canvas"); mipFull.width = M_FULL; mipFull.height = M_FULL;
@@ -591,176 +591,149 @@ dialog.sheet::backdrop{background:rgba(23,23,12,.35)}
   const mipHalf = document.createElement("canvas"); mipHalf.width = M_HALF; mipHalf.height = M_HALF;
   const mhCtx = mipHalf.getContext("2d");
 
-  const ORB_PRESETS = {
-    thinking:  { rotY: 0.18, rotX:  0.10, amp: 0.056, freq:  5.0, speed: 1.45, scan: 0.0, audio: 0.00, voice: 0.0, jitter: 0.0, r: 236, g: 236, b: 238, contrast: 1.15 },
-    searching: { rotY: 0.26, rotX: -0.14, amp: 0.082, freq:  4.4, speed: 2.10, scan: 1.0, audio: 0.00, voice: 0.0, jitter: 0.0, r: 244, g: 244, b: 246, contrast: 1.25 },
-    listening: { rotY: 0.16, rotX:  0.06, amp: 0.062, freq:  8.6, speed: 2.25, scan: 0.0, audio: 1.00, voice: 0.0, jitter: 0.0, r: 238, g: 240, b: 244, contrast: 1.18 },
-    speaking:  { rotY: 0.20, rotX:  0.08, amp: 0.088, freq:  6.4, speed: 2.65, scan: 0.0, audio: 0.30, voice: 0.85, jitter: 0.0, r: 248, g: 248, b: 250, contrast: 1.28 },
-    done:      { rotY: 0.10, rotX:  0.04, amp: 0.020, freq:  4.0, speed: 1.10, scan: 0.0, audio: 0.00, voice: 0.0, jitter: 0.0, r: 222, g: 242, b: 228, contrast: 1.08 },
-    error:     { rotY: 0.18, rotX: -0.12, amp: 0.072, freq: 10.0, speed: 3.60, scan: 0.0, audio: 0.00, voice: 0.0, jitter: 0.8, r: 224, g: 108, b: 108, contrast: 1.26 },
-  };
-  const ORB_KEYS = Object.keys(ORB_PRESETS.thinking);
-  const ORB_N = 2850, LX = -0.52, LY = -0.56, LZ = 0.645;
-  const golden = Math.PI * (3 - Math.sqrt(5));
-  const orbPts = new Float32Array(ORB_N * 4);
+  const ORB_N = 1800, golden = Math.PI * (3 - Math.sqrt(5));
+  const bX = new Float32Array(ORB_N), bY = new Float32Array(ORB_N), bZ = new Float32Array(ORB_N), diagC = new Float32Array(ORB_N);
   for (let i = 0; i < ORB_N; i++) {
     const y = 1 - (i / (ORB_N - 1)) * 2;
     const rr = Math.sqrt(Math.max(0, 1 - y * y));
     const th = golden * i;
-    const idx = i * 4;
-    orbPts[idx] = Math.cos(th) * rr;
-    orbPts[idx + 1] = y;
-    orbPts[idx + 2] = Math.sin(th) * rr;
-    orbPts[idx + 3] = ((i * 2654435761) >>> 0) / 4294967296;
+    const x = Math.cos(th) * rr, z = Math.sin(th) * rr;
+    bX[i] = x; bY[i] = y; bZ[i] = z;
+    diagC[i] = x * 0.72 + y * 0.56 + z * 0.40;
   }
+  const LX = -0.42, LY = -0.52, LZ = 0.74;
+  const hLen = Math.hypot(LX, LY, LZ + 1.0);
+  const HX = LX / hLen, HY = LY / hLen, HZ = (LZ + 1.0) / hLen;
 
-  const orbCur = { ...ORB_PRESETS.thinking };
-  let orbRotY = 0.65, orbRotX = 0.24, orbLastT = 0, orbTime = 4.2, orbVoice = 0, orbPulse = 0, orbPrevKey = "idle";
+  let orbRotY = 0, orbRotX = 0.22, orbLastT = 0, orbTime = 0, orbVoice = 0;
+  const orbW = [1, 0, 0]; // 0=idle, 1=rec, 2=work(scan ridge)
+  let orbRgb = [242, 245, 252];
   const orbRipples = [];
-
-  function spawnOrbRipple(nx, ny, nz, strength) {
-    const len = Math.hypot(nx, ny, nz) || 1;
-    orbRipples.push({ x: nx / len, y: ny / len, z: nz / len, age: 0, strength: strength || 0.12 });
-    if (orbRipples.length > 4) orbRipples.shift();
-  }
 
   mic.addEventListener("pointerdown", e => {
     const rect = mic.getBoundingClientRect();
-    const baseR = rect.width * 0.36;
-    const dx = (e.clientX - rect.left - rect.width / 2) / baseR;
-    const dy = (e.clientY - rect.top - rect.height / 2) / baseR;
-    const d2 = dx * dx + dy * dy;
-    if (d2 <= 1.25) {
-      const dz = Math.sqrt(Math.max(0.05, 1 - Math.min(1, d2)));
-      spawnOrbRipple(dx, dy, dz, 0.13);
-    }
+    const cx = rect.width / 2, cy = rect.height / 2, R = rect.width * 0.44;
+    const nx = (e.clientX - rect.left - cx) / R, ny = (e.clientY - rect.top - cy) / R;
+    const r2 = nx * nx + ny * ny, len = r2 > 1 ? Math.sqrt(r2) : 1;
+    const hx = nx / len, hy = ny / len, hz = Math.sqrt(Math.max(0, 1 - hx * hx - hy * hy));
+    const cX = Math.cos(-orbRotX), sX = Math.sin(-orbRotX);
+    const y1 = hy * cX - hz * sX, z1 = hy * sX + hz * cX;
+    const cY = Math.cos(-orbRotY), sY = Math.sin(-orbRotY);
+    orbRipples.push({ x: hx * cY + z1 * sY, y: y1, z: -hx * sY + z1 * cY, age: 0 });
+    if (orbRipples.length > 3) orbRipples.shift();
   });
+
+  function orbTargetRgb(stIdx) {
+    if (S && S.mode === "translate") return [96, 230, 255];
+    if (stIdx === 2) return [255, 255, 255];
+    if (stIdx === 1) return [238, 246, 255];
+    return [242, 245, 252];
+  }
 
   function drawOrb(now){
     const dt = Math.min(.05, (now - orbLastT) / 1000 || .016); orbLastT = now;
-    const step = reduce ? dt * 0.25 : dt;
-    orbTime += step;
+    orbTime += dt * (reduce ? .35 : 1);
+    const st = mic.dataset.state;
+    const stIdx = st === "rec" ? 1 : (st === "work" ? 2 : 0);
+    const kLerp = 1 - Math.exp(-7 * dt);
+    for (let j = 0; j < 3; j++) orbW[j] += ((j === stIdx ? 1 : 0) - orbW[j]) * kLerp;
 
-    const st = mic.dataset.state || "idle";
-    if (st !== orbPrevKey) {
-      orbPrevKey = st;
-      orbPulse = 1.0;
-      spawnOrbRipple(0.35, -0.45, 0.82, st === "done" ? 0.09 : 0.12);
+    const tr = orbTargetRgb(stIdx);
+    const cLerp = 1 - Math.exp(-8 * dt);
+    orbRgb[0] += (tr[0] - orbRgb[0]) * cLerp;
+    orbRgb[1] += (tr[1] - orbRgb[1]) * cLerp;
+    orbRgb[2] += (tr[2] - orbRgb[2]) * cLerp;
+
+    const rawLvl = stIdx === 1 ? (levels.slice(-4).reduce((a, b) => a + b, 0) / 4) : 0;
+    orbVoice += (rawLvl - orbVoice) * (1 - Math.exp(-12 * dt));
+
+    orbRotY += dt * (0.20 * orbW[0] + 0.34 * orbW[1] + 0.56 * orbW[2]);
+    orbRotX = 0.22 + Math.sin(orbTime * 0.42) * 0.08;
+    for (let k = orbRipples.length - 1; k >= 0; k--) {
+      orbRipples[k].age += dt;
+      if (orbRipples[k].age > 2.2) orbRipples.splice(k, 1);
     }
-
-    const rawLvl = st === "rec" ? (levels.slice(-4).reduce((a, b) => a + b, 0) / 4) : 0;
-    orbVoice += (rawLvl - orbVoice) * (1 - Math.exp(-(rawLvl > orbVoice ? 18 : 9) * dt));
-
-    const spMix = st === "rec" ? Math.max(0, Math.min(1, (orbVoice - 0.14) / 0.55)) : 0;
-    const baseP = st === "work" ? ORB_PRESETS.searching
-                : st === "rec" ? ORB_PRESETS.listening
-                : st === "err" ? ORB_PRESETS.error
-                : st === "done" ? ORB_PRESETS.done
-                : ORB_PRESETS.thinking;
-    const lerp = 1 - Math.exp(-dt * 9.0);
-    for (let j = 0; j < ORB_KEYS.length; j++) {
-      const k = ORB_KEYS[j];
-      let tgtVal = baseP[k] + (st === "rec" ? (ORB_PRESETS.speaking[k] - baseP[k]) * spMix : 0);
-      if (k === "amp" && st === "rec") tgtVal += orbVoice * 0.022;
-      if (st !== "err" && S && S.mode === "translate") {
-        if (k === "r") tgtVal = 96;
-        else if (k === "g") tgtVal = 230;
-        else if (k === "b") tgtVal = 255;
-      }
-      orbCur[k] += (tgtVal - orbCur[k]) * lerp;
-    }
-    orbPulse = Math.max(0, orbPulse - dt * 1.4);
-
-    for (let i = orbRipples.length - 1; i >= 0; i--) {
-      orbRipples[i].age += dt * 1.55;
-      if (orbRipples[i].age > 1.8) orbRipples.splice(i, 1);
-    }
-
-    orbRotY += orbCur.rotY * step;
-    orbRotX = 0.22 + Math.sin(orbTime * 0.45) * 0.16 + orbCur.rotX * 0.4;
-    const cosY = Math.cos(orbRotY), sinY = Math.sin(orbRotY);
-    const cosX = Math.cos(orbRotX), sinX = Math.sin(orbRotX);
 
     mfCtx.clearRect(0, 0, M_FULL, M_FULL);
-    const cx = M_FULL * 0.5, cy = M_FULL * 0.5;
-    const baseRadius = M_FULL * 0.40;
-    const fov = baseRadius * 5.266667;
-    const shakeX = orbCur.jitter > 0.05 ? Math.sin(orbTime * 42) * orbCur.jitter * (1.2 + orbPulse * 2.2) * (M_FULL / 240) : 0;
-    const scanPos = Math.sin(orbTime * 1.75) * 0.92;
-    const voiceEnv = st === 'rec' ? (0.28 + orbVoice * 0.95) : (0.55 + 0.45 * Math.sin(orbTime * 2.4) * Math.cos(orbTime * 4.9));
-    const audioEnv = 0.65 + 0.35 * Math.sin(orbTime * 2.1);
-    const sizeScale = M_FULL / 240;
+    const cx = M_FULL / 2, cy = M_FULL / 2, orbR = M_FULL * 0.42, fov = orbR * 3.55;
+    const coreR = orbR * 0.91;
+    mfCtx.beginPath(); mfCtx.arc(cx, cy, coreR, 0, Math.PI * 2);
+    const cg = mfCtx.createRadialGradient(cx - coreR * .30, cy - coreR * .32, coreR * .04, cx, cy, coreR);
+    cg.addColorStop(0, "#141824"); cg.addColorStop(.55, "#06080d"); cg.addColorStop(1, "#010103");
+    mfCtx.fillStyle = cg; mfCtx.fill();
 
-    const backDots = [], frontDots = [];
+    const wI = orbW[0], wR = orbW[1], wW = orbW[2];
+    const cY = Math.cos(orbRotY), sY = Math.sin(orbRotY);
+    const cX = Math.cos(orbRotX), sX = Math.sin(orbRotX);
+    const ir = Math.round(orbRgb[0]), ig = Math.round(orbRgb[1]), ib = Math.round(orbRgb[2]);
+    const liveEnergy = 0.52 + orbVoice * 0.90;
+    const hasRip = orbRipples.length > 0;
+    const baseDot = orbR * 0.0155;
+
     for (let i = 0; i < ORB_N; i++) {
-      const idx = i * 4;
-      const ox = orbPts[idx], oy = orbPts[idx + 1], oz = orbPts[idx + 2], rnd = orbPts[idx + 3];
-      const x1 = ox * cosY - oz * sinY;
-      const z1 = ox * sinY + oz * cosY;
-      const y2 = oy * cosX - z1 * sinX;
-      const z2 = oy * sinX + z1 * cosX;
-      const x2 = x1;
+      const ux = bX[i], uy = bY[i], uz = bZ[i];
+      const rx1 = ux * cY - uz * sY, rz1 = ux * sY + uz * cY;
+      const ry2 = uy * cX - rz1 * sX, rz2 = uy * sX + rz1 * cX;
 
-      const diag = x2 * 0.64 + y2 * 0.58 + z2 * 0.50;
-      let disp = Math.sin(diag * orbCur.freq - orbTime * orbCur.speed) * orbCur.amp;
-      if (orbCur.scan > 0.01) {
-        const band = x2 * 0.68 - y2 * 0.54 + z2 * 0.49;
-        const delta = band - scanPos;
-        disp += orbCur.scan * Math.exp(-(delta * delta) / 0.095) * Math.cos(delta * 11.5) * 0.115;
+      let disp = 0, slope = 0;
+      if (wI > 0.002) {
+        const ph = diagC[i] * 3.8 - orbTime * 1.45;
+        disp += wI * (0.036 * Math.sin(ph));
+        slope += wI * (0.30 * Math.cos(ph));
       }
-      if (orbCur.audio > 0.01) {
-        const polar = Math.acos(Math.max(-1, Math.min(1, z2)));
-        disp += orbCur.audio * Math.sin(polar * 9.5 - orbTime * 4.8) * audioEnv * 0.068;
+      if (wR > 0.002) {
+        const fa = Math.acos(Math.max(-1, Math.min(1, rz2)));
+        const ph = fa * 10.5 - orbTime * 5.0;
+        const env = 0.45 + 0.55 * Math.max(0, rz2);
+        const spk = Math.sin(uy * 7.2 + orbTime * 6.0) * Math.cos(rx1 * 6.2 - orbTime * 3.4) * orbVoice;
+        disp += wR * (0.056 * Math.sin(ph) * env * liveEnergy + 0.030 * spk);
+        slope += wR * (0.52 * Math.cos(ph) * env * liveEnergy + 0.25 * spk);
       }
-      if (orbCur.voice > 0.01) {
-        disp += orbCur.voice * Math.sin(y2 * 6.8 + orbTime * 5.6) * Math.cos(x2 * 4.8 - orbTime * 3.9) * voiceEnv * 0.092;
+      if (wW > 0.002) {
+        const ph = diagC[i] * 9.0 - orbTime * 2.55;
+        disp += wW * (0.068 * Math.sin(ph));
+        slope += wW * (0.62 * Math.cos(ph));
       }
-      if (orbCur.jitter > 0.01) {
-        disp += orbCur.jitter * Math.sin((x2 * 12.0 - y2 * 9.0) + orbTime * 8.5) * Math.cos(z2 * 10.0 - orbTime * 6.0) * 0.064;
-      }
-      for (let r = 0; r < orbRipples.length; r++) {
-        const rp = orbRipples[r];
-        const arc = Math.acos(Math.max(-1, Math.min(1, x2 * rp.x + y2 * rp.y + z2 * rp.z)));
-        const diff = arc - rp.age * 2.4;
-        const env = Math.exp(-(diff * diff) / 0.11) * Math.max(0, 1 - rp.age / 1.8);
-        disp += Math.cos(diff * 10.0) * env * rp.strength;
+      if (hasRip) {
+        for (let k = 0; k < orbRipples.length; k++) {
+          const rp = orbRipples[k];
+          const geo = Math.acos(Math.max(-1, Math.min(1, ux * rp.x + uy * rp.y + uz * rp.z)));
+          const dl = geo - rp.age * 2.4;
+          const env = Math.exp(-rp.age * 1.8) * Math.exp(-(dl * dl) * 22);
+          disp += env * Math.sin(dl * 18) * 0.095;
+          slope += env * Math.cos(dl * 18) * 0.72;
+        }
       }
 
-      const radius = baseRadius * (1 + disp);
-      const pz = z2 * radius;
-      const ndotl = Math.max(0, x2 * LX + y2 * LY + z2 * LZ);
-      const crest = Math.max(0, disp * 7.8);
-      const rim = Math.pow(1 - Math.abs(z2), 2.4) * Math.max(0, z2 + 0.35);
-      const frontFade = Math.max(0, Math.min(1, (z2 + 0.34) / 0.85));
-      const lum = Math.max(0, Math.min(1, (Math.pow(ndotl, 1.28) * 0.72 + crest * 0.44 + rim * 0.16) * orbCur.contrast)) * frontFade;
+      const rad = 1 + disp;
+      const x3 = rx1 * rad, y3 = ry2 * rad, z3 = rz2 * rad;
+      if (z3 < -0.04 && (x3 * x3 + y3 * y3) < 0.96) continue;
 
-      const alpha = lum < 0.06 ? 0 : Math.min(0.98, 0.08 + lum * 0.92);
-      if (alpha <= 0.02) continue;
+      const sc = fov / (fov - z3 * orbR);
+      const sx = cx + x3 * orbR * sc, sy = cy + y3 * orbR * sc;
 
-      const sc = fov / (fov - pz);
-      const sx = cx + shakeX + x2 * radius * sc;
-      const sy = cy + y2 * radius * sc;
-      const dotSize = (0.72 + lum * 0.72 + (rnd - 0.5) * 0.16) * sc * sizeScale;
-      (z2 < 0 ? backDots : frontDots).push({ sx, sy, size: dotSize, alpha });
+      let nx = rx1 + slope * 0.34, ny = ry2 + slope * 0.28, nz = rz2;
+      const nl = Math.hypot(nx, ny, nz) || 1;
+      nx /= nl; ny /= nl; nz /= nl;
+
+      const ndotl = Math.max(0, nx * LX + ny * LY + nz * LZ);
+      const ndoth = Math.max(0, nx * HX + ny * HY + nz * HZ);
+      const spec = Math.pow(ndoth, 9) * 1.10;
+      const fres = Math.pow(1 - Math.max(0, nz), 2.4) * 0.82;
+      const ao = Math.max(0.24, Math.min(1.42, 0.88 + disp * 7.8));
+      const ff = Math.max(0, Math.min(1, (z3 + 0.24) / 1.08));
+      const lum = Math.max(0.05, Math.min(1, (0.20 + ndotl * 0.78 + spec + fres) * ao * (0.18 + 0.82 * ff)));
+      const a = Math.max(0.09, Math.min(1, 0.09 + Math.pow(lum, 1.02) * 0.91));
+
+      mfCtx.fillStyle = `rgba(${ir},${ig},${ib},${a.toFixed(3)})`;
+      const dr = baseDot * (0.64 + ff * 0.76 + Math.max(0, disp) * 3.4 + spec * 0.42) * sc;
+      mfCtx.beginPath(); mfCtx.arc(sx, sy, dr, 0, Math.PI * 2); mfCtx.fill();
     }
 
-    const rb = Math.round(orbCur.r), gb = Math.round(orbCur.g), bb = Math.round(orbCur.b);
-    for (let i = 0; i < backDots.length; i++) {
-      const d = backDots[i];
-      mfCtx.fillStyle = `rgba(${rb},${gb},${bb},${(d.alpha * 0.55).toFixed(3)})`;
-      mfCtx.fillRect(d.sx - d.size * 0.5, d.sy - d.size * 0.5, d.size, d.size);
-    }
-
-    mfCtx.beginPath();
-    mfCtx.arc(cx + shakeX, cy, baseRadius * 0.93, 0, Math.PI * 2);
-    mfCtx.fillStyle = "#000000";
-    mfCtx.fill();
-
-    for (let i = 0; i < frontDots.length; i++) {
-      const d = frontDots[i];
-      mfCtx.fillStyle = `rgba(${rb},${gb},${bb},${d.alpha.toFixed(3)})`;
-      mfCtx.fillRect(d.sx - d.size * 0.5, d.sy - d.size * 0.5, d.size, d.size);
-    }
+    mfCtx.beginPath(); mfCtx.arc(cx, cy, orbR * 0.99, 0, Math.PI * 2);
+    mfCtx.strokeStyle = `rgba(${ir},${ig},${ib},0.22)`;
+    mfCtx.lineWidth = Math.max(1.2, orbR * 0.016);
+    mfCtx.stroke();
 
     mhCtx.clearRect(0, 0, M_HALF, M_HALF);
     mhCtx.imageSmoothingEnabled = true; mhCtx.imageSmoothingQuality = "high";
