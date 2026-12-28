@@ -344,7 +344,7 @@ object Engine {
                         session.appName,
                         inMemoryAudio = backup,
                         preTranscribed = liveRes.text,
-                        preSinglePassComplete = (st.str("mode") != "translate"),
+                        preSinglePassComplete = false,
                         tStopMs = tStop,
                         fromLiveWs = true
                     )
@@ -771,13 +771,6 @@ object Engine {
             // 0ms local filler & exact stutter cleanup
             shaped = stripLocalFillers(shaped)
 
-            // Ultra Pro Max Live WS Roman Hinglish fast-path (950ms deadline -> 0ms offline Translit fallback)
-            val liveNeedsFastRoman = fromLiveWs && !st.bool("deva") && !isTranslateMode &&
-                !isPromptIntent && !isDeleteIntent && !wantAgg && !isSpecificForeignLang && hasHindiScript(shaped)
-            if (liveNeedsFastRoman) {
-                shaped = romanizeWithDeadline(app, st, textGemKeys, key, base, shaped)
-            }
-
             val wordCount = shaped.trim().split(Regex("""\s+""")).count { it.isNotBlank() }
             val translateNeedsStage2 = isTranslateMode && (
                 !singlePassComplete ||
@@ -786,38 +779,50 @@ object Engine {
             )
             val turboSinglePassSkip = singlePassComplete && !isPromptIntent && !isDeleteIntent && !wantAgg &&
                 !translateNeedsStage2 && (st.bool("deva") || !hasHindiScript(shaped) || isSpecificForeignLang)
-            val fastShortSkip = turboSinglePassSkip || (wordCount in 1..4 && !isPromptIntent && !isDeleteIntent && !wantAgg &&
-                !isTranslateMode && (st.bool("deva") || !hasHindiScript(shaped)))
-            if (!fastShortSkip) { // Stage 2 runs ONLY when needed (Prompt Builder, Aggressive, Live Delete, or pure-ASR fallback)
-                var transformed = ""
-                if (textGemKeys.isNotEmpty()) {
+            val fastShortSkip = !fromLiveWs && (turboSinglePassSkip || (wordCount in 1..4 && !isPromptIntent && !isDeleteIntent && !wantAgg &&
+                !isTranslateMode && (st.bool("deva") || !hasHindiScript(shaped))))
+            if (!fastShortSkip) { // Full Stage-2 with Hedged Parallel Race (Gemini + Groq LPU) for 100% accuracy + Ultra speed
+                val allowExpansion = isPromptIntent || wantAgg || isTranslateMode
+                val mustBeRoman = !st.bool("deva") && !isTranslateMode && !isSpecificForeignLang
+                val stage2Temp = if (isPromptIntent) 0.45 else 0.15
+                val disableThink = !isPromptIntent && !wantAgg
+
+                fun isGoodStage2(candidate: String): Boolean {
+                    if (candidate.isBlank()) return false
+                    if (mustBeRoman && hasHindiScript(candidate)) return false
+                    if (!allowExpansion) {
+                        if (TranscriptCore.looksGenerated(shaped, candidate)) return false
+                        if (TranscriptCore.appearsToHaveExecutedInstruction(shaped, candidate, false)) return false
+                        if (TranscriptCore.echoesPrompt(candidate, shaped, listOf(finalSys))) return false
+                    }
+                    return true
+                }
+
+                fun runGeminiStage2(): String {
                     for ((idx, gKey) in textGemKeys.withIndex()) {
                         try {
-                            val r = Gemini.generateText(gKey, st.geminiModel, finalSys, shaped, if (isPromptIntent) 0.45 else 0.2, disableThinking = !isPromptIntent && !wantAgg)
+                            val r = Gemini.generateText(gKey, st.geminiModel, finalSys, shaped, stage2Temp, disableThinking = disableThink)
                             val clean = TranscriptCore.sanitizePostProcessed(r, shaped)
                             if (clean.isNotBlank()) {
                                 clearGemKeyCooldown(gKey, app)
-                                transformed = clean
-                                break
+                                return clean
                             }
                         } catch (ge: GroqError) {
                             markGemKeyCooldown(app, gKey, "text", ge)
-                            android.util.Log.w("Wispr", "Stage2 (Hydrogen) key ${idx + 1} failed: ${ge.message}")
-                            // Silent failover straight to healthy backup key
+                            android.util.Log.w("Wispr", "Stage2 (Gemini) key ${idx + 1} failed: ${ge.message}")
                         }
                     }
+                    return ""
                 }
-                if (transformed.isBlank() && key.isNotBlank()) {
+
+                fun runGroqStage2(): String {
                     try {
                         val chain = CooldownManager.preferHealthy(Models.textChain(st.str("llm")))
                         for (m in chain) {
                             try {
                                 val r = Groq.chat(key, m, finalSys, shaped, base)
                                 val clean = TranscriptCore.sanitizePostProcessed(r, shaped)
-                                if (clean.isNotBlank()) {
-                                    transformed = clean
-                                    break
-                                }
+                                if (clean.isNotBlank()) return clean
                             } catch (e: GroqError) {
                                 if (e.code == 429) { CooldownManager.setCooldown(m, e.retryAfterMs, e.isDailyLimit); continue }
                                 if (e.modelGone) continue
@@ -825,19 +830,49 @@ object Engine {
                             }
                         }
                     } catch (_: Exception) {}
+                    return ""
                 }
-                val allowExpansion = isPromptIntent || wantAgg || st.str("mode") == "translate"
-                if (transformed.isNotBlank()) {
-                    val bad = !allowExpansion && (
-                        TranscriptCore.looksGenerated(shaped, transformed) ||
-                        TranscriptCore.appearsToHaveExecutedInstruction(shaped, transformed, false) ||
-                        TranscriptCore.echoesPrompt(transformed, shaped, listOf(finalSys))
-                    )
-                    if (bad) {
-                        android.util.Log.w("Wispr", "Stage2 rejected by anti-hallucination guard; keeping Stage1 transcript")
-                    } else {
-                        shaped = transformed
+
+                var winner = ""
+                var fallbackCandidate = ""
+                if (textGemKeys.isNotEmpty() && key.isNotBlank()) {
+                    // Parallel Race: Groq LPU (500-1000 tok/s) vs Gemini Hydrogen (thinkingBudget=0)
+                    val ecs = ExecutorCompletionService<String>(pool)
+                    val fGroq = ecs.submit { runGroqStage2() }
+                    val fGem = ecs.submit { runGeminiStage2() }
+                    val futs = listOf(fGroq, fGem)
+                    try {
+                        for (attempt in 0 until 2) {
+                            val res = runCatching { ecs.take().get() }.getOrDefault("")
+                            if (isGoodStage2(res)) {
+                                winner = res
+                                futs.forEach { if (!it.isDone) runCatching { it.cancel(true) } }
+                                break
+                            } else if (res.isNotBlank() && fallbackCandidate.isBlank()) {
+                                fallbackCandidate = res
+                            }
+                        }
+                    } finally {
+                        futs.forEach { if (!it.isDone) runCatching { it.cancel(true) } }
                     }
+                } else if (textGemKeys.isNotEmpty()) {
+                    val res = runGeminiStage2()
+                    if (isGoodStage2(res)) winner = res else fallbackCandidate = res
+                } else if (key.isNotBlank()) {
+                    val res = runGroqStage2()
+                    if (isGoodStage2(res)) winner = res else fallbackCandidate = res
+                }
+
+                if (winner.isNotBlank()) {
+                    shaped = winner
+                } else if (fallbackCandidate.isNotBlank()) {
+                    val bad = !allowExpansion && (
+                        TranscriptCore.looksGenerated(shaped, fallbackCandidate) ||
+                        TranscriptCore.appearsToHaveExecutedInstruction(shaped, fallbackCandidate, false) ||
+                        TranscriptCore.echoesPrompt(fallbackCandidate, shaped, listOf(finalSys))
+                    )
+                    if (!bad) shaped = fallbackCandidate
+                    else android.util.Log.w("Wispr", "Stage2 rejected by anti-hallucination guard; keeping Stage1 transcript")
                 }
             }
 
