@@ -19,6 +19,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorCompletionService
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
 
 /**
  * Record -> encrypt audio on disk -> Whisper (verbose_json + hallucination filter)
@@ -111,8 +112,13 @@ object Engine {
     fun io(block: () -> Unit) { pool.execute { block() } }
     internal fun post(r: () -> Unit) { main.post { r() } }
 
-    /** Pre-warms Gemini and Groq TLS sockets in parallel as soon as recording starts. */
-    fun prewarmAll(ctx: Context) {
+    @Volatile private var lastPrewarmAt = 0L
+
+    /** Pre-warms Gemini and Groq TLS sockets in parallel (throttled every 25s so keyboard/app open is free). */
+    fun prewarmAll(ctx: Context, force: Boolean = false) {
+        val now = SystemClock.elapsedRealtime()
+        if (!force && now - lastPrewarmAt < ModelConfig.PREWARM_MIN_INTERVAL_MS) return
+        lastPrewarmAt = now
         val app = ctx.applicationContext
         pool.execute { Gemini.prewarm() }
         pool.execute {
@@ -136,15 +142,27 @@ object Engine {
         return out.ifBlank { text }
     }
 
-    /** Holds in-flight pause-streamed audio chunk transcriptions while the user is still speaking. */
+    /**
+     * Holds an active Gemini Live WebSocket session (gemini-transcribe-live-1) AND
+     * REST pause-chunk futures for seamless zero-loss fallback.
+     */
     class LiveSession(
         internal val app: Context,
         internal val typed: String,
-        internal val appName: String
+        internal val appName: String,
+        internal val wsClient: GeminiLiveClient? = null,
+        internal val wsKey: String = ""
     ) {
         internal data class ChunkOut(val text: String, val singlePassComplete: Boolean)
         internal val futures = ConcurrentHashMap<Int, Future<ChunkOut>>()
         @Volatile internal var cancelled = false
+
+        val hasLiveWs: Boolean get() = wsClient != null
+
+        fun pushPcm100ms(pcm16Le: ByteArray) {
+            if (cancelled) return
+            wsClient?.pushPcm(pcm16Le)
+        }
 
         fun pushChunk(index: Int, wavBytes: ByteArray) {
             if (cancelled) return
@@ -156,13 +174,33 @@ object Engine {
 
         fun cancel() {
             cancelled = true
+            wsClient?.cancel()
             futures.values.forEach { runCatching { it.cancel(true) } }
             futures.clear()
         }
     }
 
-    fun beginLiveSession(ctx: Context, typed: String = "", appName: String = ""): LiveSession =
-        LiveSession(ctx.applicationContext, typed, appName)
+    fun beginLiveSession(ctx: Context, typed: String = "", appName: String = ""): LiveSession {
+        val app = ctx.applicationContext
+        val st = Store.get(app)
+        val liveKeys = preferHealthyGemKeys(
+            app,
+            listOf(st.geminiKey, st.geminiKey2, st.geminiKey3).filter { it.isNotBlank() }.distinct(),
+            "live"
+        )
+        val wsKey = liveKeys.firstOrNull().orEmpty()
+        val wsClient = if (wsKey.isNotBlank()) {
+            GeminiLiveClient(
+                apiKey = wsKey,
+                langCode = st.str("lang"),
+                vocab = st.vocabulary(),
+                smartMode = true
+            ).also { client ->
+                pool.execute { runCatching { client.start() } }
+            }
+        } else null
+        return LiveSession(app, typed, appName, wsClient, wsKey)
+    }
 
     private fun tryGeminiOnce(
         app: Context,
@@ -271,13 +309,68 @@ object Engine {
         onDone: (Boolean, String, String) -> Unit
     ) {
         val app = ctx.applicationContext
+        val tStop = SystemClock.elapsedRealtime()
         if (tail.fallbackFile != null) {
             session?.cancel()
             val skipBoost = tail.peakLevel >= 0.14f && tail.durationMs < 8000L
             submit(app, tail.fallbackFile, session?.typed.orEmpty(), onStatus, onDone, session?.appName.orEmpty(), skipBoost)
             return
         }
-        val wav = tail.tailWav
+
+        // ULTRA PRO MAX FAST PATH: Gemini Live WebSocket (gemini-transcribe-live-1)
+        if (session?.wsClient != null) {
+            pool.execute {
+                val liveRes = session.wsClient.finishAndAwait(ModelConfig.LIVE_FINAL_DEADLINE_MS)
+                android.util.Log.i(
+                    "VaniPerf",
+                    "Stop->LiveWS=${liveRes.waitMs}ms final=${liveRes.isFinal} len=${liveRes.text.length} failed=${liveRes.failed} code=${liveRes.errorCode}"
+                )
+                if (liveRes.text.isNotBlank()) {
+                    if (session.wsKey.isNotBlank()) clearGemKeyCooldown(session.wsKey, app)
+                    val st = Store.get(app)
+                    val id = UUID.randomUUID().toString()
+                    st.addItem(JSONObject().put("id", id).put("t", System.currentTimeMillis()).put("status", "pending").put("mode", st.str("mode")))
+                    val backup = tail.fullBackupWav ?: tail.tailWav
+                    if (backup != null && backup.isNotEmpty()) {
+                        pool.execute { runCatching { File(st.audioDir, "$id.enc").writeBytes(Crypto.encrypt(backup)) } }
+                    }
+                    st.patchItem(id) { it.put("raw", liveRes.text) }
+                    work(
+                        app,
+                        id,
+                        onStatus,
+                        onDone,
+                        session.typed,
+                        session.appName,
+                        inMemoryAudio = backup,
+                        preTranscribed = liveRes.text,
+                        preSinglePassComplete = (st.str("mode") != "translate"),
+                        tStopMs = tStop,
+                        fromLiveWs = true
+                    )
+                    return@execute
+                }
+                // WebSocket failed or returned empty -> mark cooldown if auth/rate error & seamlessly fall back to v1.8 Race Mode!
+                if (liveRes.failed && session.wsKey.isNotBlank() && (liveRes.errorCode == 401 || liveRes.errorCode == 403 || liveRes.errorCode == 429)) {
+                    markGemKeyCooldown(
+                        app,
+                        session.wsKey,
+                        "live",
+                        GroqError(liveRes.errorMsg.ifBlank { "Live WS error" }, liveRes.errorCode == 429, auth = liveRes.errorCode in listOf(401, 403), code = liveRes.errorCode)
+                    )
+                }
+                val fallbackWav = tail.fullBackupWav ?: tail.tailWav
+                if (fallbackWav == null || fallbackWav.isEmpty()) {
+                    post { onDone(false, "Didn't catch that. Try again.", "") }
+                } else {
+                    android.util.Log.i("VaniPerf", "LiveWS empty/failed -> falling back to Race Turbo REST")
+                    submitBytes(app, fallbackWav, session.typed, onStatus, onDone, session.appName)
+                }
+            }
+            return
+        }
+
+        val wav = tail.tailWav ?: tail.fullBackupWav
         if (session == null || tail.totalChunksEmitted == 0) {
             session?.cancel()
             if (wav == null || wav.isEmpty()) {
@@ -434,6 +527,48 @@ object Engine {
         }
     }
 
+    /** Fast Roman Hinglish conversion with strict 950ms deadline and 0ms offline Translit fallback. */
+    private fun romanizeWithDeadline(
+        app: Context,
+        st: Store,
+        textGemKeys: List<String>,
+        groqKey: String,
+        base: String,
+        hindiText: String
+    ): String {
+        val fut = pool.submit<String> {
+            for (gKey in textGemKeys) {
+                val res = runCatching {
+                    Gemini.generateText(gKey, st.geminiModel, Prompts.ROMAN, hindiText, 0.0, disableThinking = true)
+                }.getOrNull()
+                if (!res.isNullOrBlank()) {
+                    val clean = TranscriptCore.sanitizePostProcessed(res, hindiText)
+                    if (clean.isNotBlank() && !hasHindiScript(clean)) {
+                        clearGemKeyCooldown(gKey, app)
+                        return@submit clean
+                    }
+                }
+            }
+            if (groqKey.isNotBlank()) {
+                val chain = CooldownManager.preferHealthy(Models.textChain(st.str("llm")))
+                for (m in chain) {
+                    val res = runCatching { Groq.chat(groqKey, m, Prompts.ROMAN, hindiText, base) }.getOrNull()
+                    if (!res.isNullOrBlank()) {
+                        val clean = TranscriptCore.sanitizePostProcessed(res, hindiText)
+                        if (clean.isNotBlank() && !hasHindiScript(clean)) return@submit clean
+                    }
+                }
+            }
+            ""
+        }
+        val aiOut = runCatching { fut.get(ModelConfig.STAGE2_ROMAN_DEADLINE_MS, TimeUnit.MILLISECONDS) }.getOrDefault("")
+        if (aiOut.isBlank()) {
+            fut.cancel(true)
+            return Translit.toRoman(hindiText)
+        }
+        return aiOut
+    }
+
     private fun work(
         app: Context,
         id: String,
@@ -443,7 +578,9 @@ object Engine {
         appName: String = "",
         inMemoryAudio: ByteArray? = null,
         preTranscribed: String = "",
-        preSinglePassComplete: Boolean = false
+        preSinglePassComplete: Boolean = false,
+        tStopMs: Long = SystemClock.elapsedRealtime(),
+        fromLiveWs: Boolean = false
     ) {
         if (!running.add(id)) {
             post { onDone(false, "Already working on this one…", id) }
@@ -634,6 +771,13 @@ object Engine {
             // 0ms local filler & exact stutter cleanup
             shaped = stripLocalFillers(shaped)
 
+            // Ultra Pro Max Live WS Roman Hinglish fast-path (950ms deadline -> 0ms offline Translit fallback)
+            val liveNeedsFastRoman = fromLiveWs && !st.bool("deva") && !isTranslateMode &&
+                !isPromptIntent && !isDeleteIntent && !wantAgg && !isSpecificForeignLang && hasHindiScript(shaped)
+            if (liveNeedsFastRoman) {
+                shaped = romanizeWithDeadline(app, st, textGemKeys, key, base, shaped)
+            }
+
             val wordCount = shaped.trim().split(Regex("""\s+""")).count { it.isNotBlank() }
             val translateNeedsStage2 = isTranslateMode && (
                 !singlePassComplete ||
@@ -701,7 +845,9 @@ object Engine {
                 shaped = Translit.toRoman(shaped)
             }
             val text = st.applySpell(shaped)
-            st.patchItem(id) { it.put("status", "ok"); it.put("text", text); it.remove("raw") }
+            val totalMs = SystemClock.elapsedRealtime() - tStopMs
+            android.util.Log.i("VaniPerf", "Stop->Paste=${totalMs}ms (liveWs=$fromLiveWs, singlePassSkip=$fastShortSkip, chars=${text.length})")
+            st.patchItem(id) { it.put("status", "ok"); it.put("text", text); it.put("latencyMs", totalMs); it.remove("raw") }
             File(st.audioDir, "$id.enc").delete()
             if (!st.bool("keepHist")) st.removeItem(id)
             post { onDone(true, text, id) }

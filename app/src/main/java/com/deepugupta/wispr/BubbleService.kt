@@ -80,6 +80,7 @@ class BubbleService : AccessibilityService() {
         recorder = Recorder(applicationContext)
         inserter = Inserter(this)
         panel = Panel(this)
+        Engine.prewarmAll(this)
         val sp = getSharedPreferences("bubble_pos", MODE_PRIVATE)
         rightSide = sp.getBoolean("right", true)
         yOff = sp.getInt("yoff", Int.MIN_VALUE)
@@ -329,7 +330,8 @@ class BubbleService : AccessibilityService() {
         val startApp = startPkg.substringAfterLast('.')
         val sess = Engine.beginLiveSession(this, startTyped, startApp)
         liveSession = sess
-        if (!recorder.startStreaming { idx, wav -> sess.pushChunk(idx, wav) }) {
+        val liveCb: ((ByteArray) -> Unit)? = if (sess.hasLiveWs) { pcm -> sess.pushPcm100ms(pcm) } else null
+        if (!recorder.startStreaming({ idx, wav -> sess.pushChunk(idx, wav) }, liveCb)) {
             sess.cancel()
             liveSession = null
             stopFg()

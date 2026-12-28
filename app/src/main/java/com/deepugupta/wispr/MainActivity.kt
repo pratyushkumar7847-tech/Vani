@@ -165,6 +165,7 @@ class MainActivity : Activity() {
         visible = true
         Updater.listener = onUpdate
         applyBars()
+        Engine.prewarmAll(this)
         js("window.WisprOnResume&&WisprOnResume()")
         offerResume()
         if (Updater.pendingInstall && Updater.canInstall(this)) startUpdate() else Updater.maybeCheck(this, background = false)
@@ -449,7 +450,8 @@ class MainActivity : Activity() {
             Engine.prewarmAll(this@MainActivity)
             val sess = Engine.beginLiveSession(this@MainActivity, "", "Vani")
             liveSession = sess
-            val ok = recorder.startStreaming { idx, wav -> sess.pushChunk(idx, wav) }
+            val liveCb: ((ByteArray) -> Unit)? = if (sess.hasLiveWs) { pcm -> sess.pushPcm100ms(pcm) } else null
+            val ok = recorder.startStreaming({ idx, wav -> sess.pushChunk(idx, wav) }, liveCb)
             if (ok) Beep.play(this@MainActivity, true) else { sess.cancel(); liveSession = null }
             return ok
         }

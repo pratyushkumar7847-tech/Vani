@@ -9,18 +9,26 @@ package com.deepugupta.wispr
  * Swap or add providers/models (e.g. Gemini, Groq, SraVaani, Vaani-1) in one place.
  */
 object ModelConfig {
-    // --- Gemini (Primary ASR + Primary Cleanup) ---
+    // --- Gemini (Primary Live WebSocket ASR + Fallback Batch ASR + Cleanup) ---
     const val GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models/"
+    const val GEMINI_LIVE_WS_URL = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
+    const val GEMINI_LIVE_TRANSCRIBE_MODEL = "gemini-transcribe-live-1"
     const val GEMINI_TRANSCRIBE_MODEL = "gemini-transcribe-1"
     const val GEMINI_TEXT_DEFAULT = "gemini-4-hydrogen"
     const val GEMINI_TEXT_FALLBACK = "gemini-3.8-flash"
     const val GEMINI_TEXT_LITE = "gemini-3.5-flash-lite"
 
-    // --- Groq (Fallback ASR + Fallback Cleanup) ---
+    // --- Groq (Fallback ASR + Fallback Cleanup + Race Mode) ---
     const val GROQ_STT_DEFAULT = "whisper-large-v3"
     const val GROQ_STT_FAST = "whisper-large-v3-turbo"
     const val GROQ_TEXT_DEFAULT = "qwen/qwen3.8-27b"
     const val GROQ_TEXT_BACKUP = "openai/gpt-oss-120b"
+
+    // --- Ultra Pro Max Live Deadlines (milliseconds) ---
+    const val LIVE_SETUP_WAIT_MS = 450L
+    const val LIVE_FINAL_DEADLINE_MS = 1100L
+    const val STAGE2_ROMAN_DEADLINE_MS = 950L
+    const val PREWARM_MIN_INTERVAL_MS = 25_000L
 
     // --- Network Timeouts (seconds) ---
     const val CONNECT_TIMEOUT_SEC = 6L

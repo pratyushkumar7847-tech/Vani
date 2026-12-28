@@ -268,6 +268,7 @@ class WisprImeService : InputMethodService() {
         if (!restarting) settle()
         keyboardBox?.rootView?.requestApplyInsets()
         tintNavBar()
+        Engine.prewarmAll(applicationContext)
     }
 
     private fun toggleTheme() {
@@ -584,7 +585,8 @@ class WisprImeService : InputMethodService() {
         val startApp = currentInputEditorInfo?.packageName.orEmpty().substringAfterLast('.')
         val sess = Engine.beginLiveSession(applicationContext, typedSoFar(), startApp)
         liveSession = sess
-        if (!recorder.startStreaming { idx, wav -> sess.pushChunk(idx, wav) }) {
+        val liveCb: ((ByteArray) -> Unit)? = if (sess.hasLiveWs) { pcm -> sess.pushPcm100ms(pcm) } else null
+        if (!recorder.startStreaming({ idx, wav -> sess.pushChunk(idx, wav) }, liveCb)) {
             sess.cancel()
             liveSession = null
             statusView?.text = "Couldn't open microphone. Try again."

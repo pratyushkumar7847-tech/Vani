@@ -1,5 +1,5 @@
 /*
- * Wispr by Deepu Gupta — Vani v1.7 Tabahi Turbo Live-Pause Recorder
+ * Wispr by Deepu Gupta — Vani v1.9 Ultra Pro Max Live WebSocket + Adaptive Pause Recorder
  * Copyright 2026 Deepu Gupta
  * Licensed under the Apache License, Version 2.0 (see LICENSE).
  * SPDX-License-Identifier: Apache-2.0
@@ -23,22 +23,24 @@ import kotlin.math.sqrt
 
 /**
  * Dual-mode ultra-fast speech recorder:
- *  1. Turbo Live-Pause Streaming Mode ([startStreaming] / [stopStream]):
- *     Captures 16 kHz mono 16-bit PCM directly in RAM via [AudioRecord].
- *     Detects natural sentence pauses (~750 ms silence after >= 2.2 s speech) and immediately
- *     emits trimmed 16 kHz WAV chunks in RAM so transcription runs WHILE the user keeps speaking.
- *     Eliminates MediaCodec decoding and disk round-trips completely!
+ *  1. Ultra Pro Max Live WebSocket + Pause Streaming ([startStreaming] / [stopStream]):
+ *     - Captures 16 kHz mono 16-bit PCM directly in RAM via [AudioRecord].
+ *     - Emits 100ms raw 16-bit LE PCM frames (3,200 bytes) live to Gemini Live WebSocket while speaking.
+ *     - Keeps an in-RAM backup buffer for instant zero-loss fallback to REST Race Mode if WebSocket fails.
+ *     - When WebSocket is inactive (Groq-only), uses fast adaptive pause chunking (380ms / 250ms).
  *  2. Compact Fallback Mode ([start] / [stop]):
- *     16 kHz / 24 kbps mono AAC (~62% smaller upload than 64 kbps) with peak & duration tracking.
+ *     16 kHz / 24 kbps mono AAC with peak & duration tracking.
  */
 class Recorder(private val ctx: Context) {
     companion object {
         private const val SAMPLE_RATE = 16000
+        private const val LIVE_PCM_SAMPLES = 1600 // 100 ms at 16 kHz
+        private const val MAX_BACKUP_SAMPLES = SAMPLE_RATE * 65 // 65s RAM cap (~2.0 MB)
         private const val SPEECH_RMS = 0.016f
-        private const val MIN_CHUNK_SPEECH_MS = 1800L
-        private const val PAUSE_FLUSH_NORMAL_MS = 550L
-        private const val PAUSE_FLUSH_FAST_MS = 420L
-        private const val MAX_CHUNK_MS = 10000L
+        private const val MIN_CHUNK_SPEECH_MS = 1200L
+        private const val PAUSE_FLUSH_NORMAL_MS = 380L
+        private const val PAUSE_FLUSH_FAST_MS = 250L
+        private const val MAX_CHUNK_MS = 9000L
     }
 
     data class StreamTail(
@@ -46,7 +48,8 @@ class Recorder(private val ctx: Context) {
         val totalChunksEmitted: Int,
         val durationMs: Long,
         val peakLevel: Float,
-        val fallbackFile: File? = null
+        val fallbackFile: File? = null,
+        val fullBackupWav: ByteArray? = null
     )
 
     // --- MediaRecorder fallback state ---
@@ -61,9 +64,14 @@ class Recorder(private val ctx: Context) {
     private val pcmLock = Any()
     private var pcmBuf = ShortArray(SAMPLE_RATE * 16)
     private var pcmLen = 0
+    private var fullPcmBuf = ShortArray(SAMPLE_RATE * 16)
+    private var fullPcmLen = 0
+    private val liveFrameBuf = ShortArray(LIVE_PCM_SAMPLES)
+    private var liveFrameLen = 0
     @Volatile private var liveLevel = 0f
     @Volatile private var emittedChunks = 0
     private var chunkCallback: ((Int, ByteArray) -> Unit)? = null
+    private var pcm100msCallback: ((ByteArray) -> Unit)? = null
 
     val isRecording: Boolean get() = mr != null || streaming.get()
 
@@ -92,12 +100,17 @@ class Recorder(private val ctx: Context) {
     )
 
     /**
-     * Starts live-pause streaming via AudioRecord (16 kHz mono PCM in RAM).
+     * Starts live-streaming via AudioRecord (16 kHz mono PCM in RAM).
+     * When [onPcm100ms] is provided, streams 100ms raw LE PCM frames directly to Gemini Live WebSocket
+     * while keeping a full RAM backup for zero-loss fallback.
      * Automatically falls back to compact MediaRecorder if AudioRecord is unavailable.
      */
     @SuppressLint("MissingPermission")
     @Synchronized
-    fun startStreaming(onChunk: (Int, ByteArray) -> Unit): Boolean {
+    fun startStreaming(
+        onChunk: (Int, ByteArray) -> Unit,
+        onPcm100ms: ((ByteArray) -> Unit)? = null
+    ): Boolean {
         if (isRecording) return true
         silent = true
         peakLevel = 0f
@@ -105,6 +118,7 @@ class Recorder(private val ctx: Context) {
         emittedChunks = 0
         liveLevel = 0f
         chunkCallback = onChunk
+        pcm100msCallback = onPcm100ms
 
         val minBuf = AudioRecord.getMinBufferSize(
             SAMPLE_RATE,
@@ -131,7 +145,11 @@ class Recorder(private val ctx: Context) {
                     val started = runCatching { rec.startRecording(); true }.getOrDefault(false)
                     if (started) {
                         ar = rec
-                        synchronized(pcmLock) { pcmLen = 0 }
+                        synchronized(pcmLock) {
+                            pcmLen = 0
+                            fullPcmLen = 0
+                            liveFrameLen = 0
+                        }
                         t0 = SystemClock.elapsedRealtime()
                         streaming.set(true)
                         val t = Thread({ readPcmLoop(rec) }, "VaniLivePCM")
@@ -148,7 +166,19 @@ class Recorder(private val ctx: Context) {
         }
         // Seamless fallback to compact MediaRecorder if AudioRecord refused
         chunkCallback = null
+        pcm100msCallback = null
         return start()
+    }
+
+    private fun shortsToLeBytes(samples: ShortArray, count: Int): ByteArray {
+        val out = ByteArray(count * 2)
+        var j = 0
+        for (i in 0 until count) {
+            val v = samples[i].toInt()
+            out[j++] = (v and 0xFF).toByte()
+            out[j++] = ((v ushr 8) and 0xFF).toByte()
+        }
+        return out
     }
 
     private fun readPcmLoop(rec: AudioRecord) {
@@ -179,12 +209,45 @@ class Recorder(private val ctx: Context) {
             if (normPeak > 0.002f) silent = false
             if (normPeak > peakLevel) peakLevel = normPeak
 
+            val liveCb = pcm100msCallback
+            var livePacketToSend: ByteArray? = null
+
             synchronized(pcmLock) {
-                ensureCapacity(pcmLen + n)
-                System.arraycopy(frame, 0, pcmBuf, pcmLen, n)
-                pcmLen += n
+                if (liveCb != null) {
+                    // Save full backup in RAM for zero-loss fallback if WebSocket drops
+                    if (fullPcmLen + n <= MAX_BACKUP_SAMPLES) {
+                        ensureFullCapacity(fullPcmLen + n)
+                        System.arraycopy(frame, 0, fullPcmBuf, fullPcmLen, n)
+                        fullPcmLen += n
+                    }
+                    // Accumulate 100ms live PCM frame
+                    var off = 0
+                    var rem = n
+                    while (rem > 0) {
+                        val take = min(rem, LIVE_PCM_SAMPLES - liveFrameLen)
+                        System.arraycopy(frame, off, liveFrameBuf, liveFrameLen, take)
+                        liveFrameLen += take
+                        off += take
+                        rem -= take
+                        if (liveFrameLen >= LIVE_PCM_SAMPLES) {
+                            livePacketToSend = shortsToLeBytes(liveFrameBuf, LIVE_PCM_SAMPLES)
+                            liveFrameLen = 0
+                        }
+                    }
+                } else {
+                    ensureCapacity(pcmLen + n)
+                    System.arraycopy(frame, 0, pcmBuf, pcmLen, n)
+                    pcmLen += n
+                }
             }
 
+            if (livePacketToSend != null) {
+                runCatching { liveCb?.invoke(livePacketToSend!!) }
+                continue
+            }
+            if (liveCb != null) continue
+
+            // REST fallback adaptive pause-streaming path (used when WebSocket is not active)
             val frameMs = (n * 1000L) / SAMPLE_RATE
             chunkTotalMs += frameMs
             if (rms >= SPEECH_RMS || normPeak >= 0.045f) {
@@ -194,9 +257,9 @@ class Recorder(private val ctx: Context) {
                 silenceAfterSpeechMs += frameMs
             }
 
-            val targetPauseMs = if (chunkSpeechMs >= 4500L) PAUSE_FLUSH_FAST_MS else PAUSE_FLUSH_NORMAL_MS
+            val targetPauseMs = if (chunkSpeechMs >= 3000L) PAUSE_FLUSH_FAST_MS else PAUSE_FLUSH_NORMAL_MS
             val shouldFlush = (chunkSpeechMs >= MIN_CHUNK_SPEECH_MS && silenceAfterSpeechMs >= targetPauseMs) ||
-                (chunkTotalMs >= MAX_CHUNK_MS && chunkSpeechMs >= 900L)
+                (chunkTotalMs >= MAX_CHUNK_MS && chunkSpeechMs >= 800L)
 
             if (shouldFlush) {
                 val snap: ShortArray = synchronized(pcmLock) {
@@ -222,9 +285,15 @@ class Recorder(private val ctx: Context) {
         pcmBuf = pcmBuf.copyOf(next)
     }
 
+    private fun ensureFullCapacity(needed: Int) {
+        if (needed <= fullPcmBuf.size) return
+        val next = min(MAX_BACKUP_SAMPLES, maxOf(needed, fullPcmBuf.size * 2))
+        fullPcmBuf = fullPcmBuf.copyOf(next)
+    }
+
     /** 0ms in-RAM silence trim + soft gain boost -> 16 kHz mono 16-bit WAV (zero MediaCodec overhead). */
     private fun trimAndEncodeWav(samples: ShortArray): ByteArray? {
-        if (samples.size < SAMPLE_RATE / 4) return null // < 250ms
+        if (samples.size < SAMPLE_RATE / 5) return null // < 200ms
         var maxAbs = 0
         for (s in samples) {
             val a = abs(s.toInt())
@@ -238,12 +307,12 @@ class Recorder(private val ctx: Context) {
         var last = samples.size - 1
         while (last > first && abs(samples[last].toInt()) < thresh) last--
 
-        val prePad = (SAMPLE_RATE * 0.25f).toInt()
-        val postPad = (SAMPLE_RATE * 0.20f).toInt()
+        val prePad = (SAMPLE_RATE * 0.22f).toInt()
+        val postPad = (SAMPLE_RATE * 0.18f).toInt()
         val start = (first - prePad).coerceAtLeast(0)
         val end = (last + postPad + 1).coerceAtMost(samples.size)
         val count = end - start
-        if (count < SAMPLE_RATE / 5) return null
+        if (count < SAMPLE_RATE / 6) return null
 
         // Soft boost only if recording was genuinely quiet (peak < 25%)
         val gain = if (maxAbs < 8200) min(6.0f, 20000f / maxAbs.toFloat()) else 1.0f
@@ -274,7 +343,8 @@ class Recorder(private val ctx: Context) {
     }
 
     /**
-     * Stops streaming and returns the final in-RAM WAV tail (or fallback file if MediaRecorder was used).
+     * Stops streaming, flushes any remaining sub-100ms live PCM tail to WebSocket,
+     * and returns the final in-RAM WAV tail / full backup WAV.
      */
     @Synchronized
     fun stopStream(): StreamTail? {
@@ -283,26 +353,43 @@ class Recorder(private val ctx: Context) {
             val rec = ar
             ar = null
             runCatching { rec?.stop() }
-            runCatching { pcmThread?.join(350) }
+            runCatching { pcmThread?.join(250) }
             pcmThread = null
             runCatching { rec?.release() }
+
+            val liveCb = pcm100msCallback
+            var remLivePacket: ByteArray? = null
+            val tailPcm: ShortArray
+            val backupPcm: ShortArray
+            synchronized(pcmLock) {
+                if (liveCb != null && liveFrameLen > 0) {
+                    remLivePacket = shortsToLeBytes(liveFrameBuf, liveFrameLen)
+                    liveFrameLen = 0
+                }
+                tailPcm = pcmBuf.copyOf(pcmLen)
+                pcmLen = 0
+                backupPcm = fullPcmBuf.copyOf(fullPcmLen)
+                fullPcmLen = 0
+            }
+            if (remLivePacket != null) {
+                runCatching { liveCb?.invoke(remLivePacket!!) }
+            }
+
             chunkCallback = null
+            pcm100msCallback = null
             val dur = SystemClock.elapsedRealtime() - t0
             lastDurationMs = dur
-            val tailPcm: ShortArray = synchronized(pcmLock) {
-                val out = pcmBuf.copyOf(pcmLen)
-                pcmLen = 0
-                out
-            }
             val chunks = emittedChunks
-            if (dur < 500 && chunks == 0) return null
-            val tailWav = trimAndEncodeWav(tailPcm)
-            if (tailWav == null && chunks == 0) return null
-            return StreamTail(tailWav, chunks, dur, peakLevel, null)
+            if (dur < 350 && chunks == 0) return null
+
+            val tailWav = if (tailPcm.isNotEmpty()) trimAndEncodeWav(tailPcm) else null
+            val backupWav = if (backupPcm.isNotEmpty()) trimAndEncodeWav(backupPcm) else null
+            if (tailWav == null && backupWav == null && chunks == 0) return null
+            return StreamTail(tailWav, chunks, dur, peakLevel, null, backupWav)
         }
         // Fallback if MediaRecorder was used
         val f = stop() ?: return null
-        return StreamTail(null, 0, lastDurationMs, peakLevel, f)
+        return StreamTail(null, 0, lastDurationMs, peakLevel, f, null)
     }
 
     @Synchronized
@@ -352,7 +439,7 @@ class Recorder(private val ctx: Context) {
     fun stop(): File? {
         if (ar != null || streaming.get()) {
             val tail = stopStream() ?: return null
-            val bytes = tail.tailWav ?: return tail.fallbackFile
+            val bytes = tail.tailWav ?: tail.fullBackupWav ?: return tail.fallbackFile
             val f = File(ctx.cacheDir, "rec_${System.currentTimeMillis()}.wav")
             f.writeBytes(bytes)
             return f
@@ -365,7 +452,7 @@ class Recorder(private val ctx: Context) {
         runCatching { r.release() }
         val f = file
         file = null
-        if (!ok || dur < 600 || f == null || f.length() < 900) {
+        if (!ok || dur < 500 || f == null || f.length() < 900) {
             f?.delete()
             return null
         }
@@ -383,7 +470,12 @@ class Recorder(private val ctx: Context) {
             pcmThread = null
             runCatching { rec?.release() }
             chunkCallback = null
-            synchronized(pcmLock) { pcmLen = 0 }
+            pcm100msCallback = null
+            synchronized(pcmLock) {
+                pcmLen = 0
+                fullPcmLen = 0
+                liveFrameLen = 0
+            }
             emittedChunks = 0
             return
         }
