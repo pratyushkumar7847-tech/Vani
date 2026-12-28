@@ -417,6 +417,9 @@ dialog.sheet::backdrop{background:rgba(23,23,12,.35)}
       <span class="eyebrow">Look &amp; orb</span>
       <div class="row"><label for="darkSw">Dark mode</label><input type="checkbox" class="switch" id="darkSw"></div>
       <div class="row"><label for="bubbleSw">Orb over keyboard<small>Shows up over any keyboard. Tap the orb to speak, ✓ types it at the cursor (✕ cancels). Auto-hides on payment &amp; banking apps.</small></label><input type="checkbox" class="switch" id="bubbleSw"></div>
+      <div class="row"><label for="camPillSw">Camera-notch translate pill<small>OLED black Dynamic Island on the camera cutout. Tap pill to read screen messages with exact meaning lock; tap any card to send via mic pipeline.</small></label><input type="checkbox" class="switch" id="camPillSw"></div>
+      <div class="row hidden" id="camPillLangRow"><label for="camPillLangSel">Read screen in<small>Language shown on locked overlay cards</small></label>
+        <select class="sel" id="camPillLangSel"><option value="hi">HI (Hindi)</option><option value="en">EN (English)</option><option value="hinglish">HG (Hinglish)</option></select></div>
       <div class="row"><label for="payPauseSw">Auto-pause on payment apps<small>Instantly pauses Accessibility when a UPI or banking app opens before you pay. Tap the notification or Quick Settings tile to resume.</small></label><input type="checkbox" class="switch" id="payPauseSw"></div>
       <div class="row"><label for="holdSel">Hold the orb<small>Mini window: modes, Hindi toggle, Edit text, AI models, AI chat</small></label>
         <select class="sel" id="holdSel"><option value="panel">Mini window</option><option value="talk">Push-to-talk</option></select></div>
@@ -503,7 +506,7 @@ dialog.sheet::backdrop{background:rgba(23,23,12,.35)}
   function applyTheme(){
     document.documentElement.dataset.theme = S.dark ? "dark" : "light";
     $("themeBtn").setAttribute("aria-pressed", String(!!S.dark));
-    $("bubbleSw").checked = S.bubble; $("payPauseSw").checked = S.payPause !== false; $("darkSw").checked = !!S.dark;
+    $("bubbleSw").checked = S.bubble; $("camPillSw").checked = !!S.camPill; $("camPillLangSel").value = S.camPillLang || "hi"; $("camPillLangRow").classList.toggle("hidden", !S.camPill); $("payPauseSw").checked = S.payPause !== false; $("darkSw").checked = !!S.dark;
   }
   const toggleDark = v => { set("dark", !!v); applyTheme(); };
   $("themeBtn").onclick = () => toggleDark(!S.dark);
@@ -557,7 +560,7 @@ dialog.sheet::backdrop{background:rgba(23,23,12,.35)}
     let p = {};
     try { p = JSON.parse(N.perms()); } catch {}
     const orb = p.orb !== false, list = PERMS.filter(([k]) => orb ? k !== "ime" : k !== "a11y" && k !== "battery");
-    ["bubbleSw","payPauseSw","holdSel"].forEach(id => $(id).closest(".row").classList.toggle("hidden", !orb));
+    ["bubbleSw","camPillSw","payPauseSw","holdSel"].forEach(id => $(id).closest(".row").classList.toggle("hidden", !orb)); $("camPillLangRow").classList.toggle("hidden", !orb || !S.camPill);
     if (!orb) $("lastStep").textContent = "Allow the mic and turn on Wispr Voice Keyboard. In any app, switch to it, tap the orb and speak.";
     const html = list.map(([k,t,d]) => `<li><div><b>${t}</b><small>${d}</small></div>${p[k] ? '<span class="ok-tag">On</span>' : `<button class="btn sm" data-perm="${k}">Allow</button>`}</li>`).join("");
     $("permList").innerHTML = html; $("permList2").innerHTML = html;
@@ -874,7 +877,7 @@ dialog.sheet::backdrop{background:rgba(23,23,12,.35)}
     fillModels();
     $("holdSel").value = S.hold || "panel"; $("fixWrite").checked = S.fixWrite !== false;
     $("autoCopy").checked = S.autoCopy; $("keepHist").checked = S.keepHist; $("sounds").checked = S.sounds; $("spell").value = S.spell;
-    $("bubbleSw").checked = S.bubble; $("payPauseSw").checked = S.payPause !== false; $("darkSw").checked = !!S.dark; $("ver").textContent = S.version;
+    $("bubbleSw").checked = S.bubble; $("camPillSw").checked = !!S.camPill; $("camPillLangSel").value = S.camPillLang || "hi"; $("camPillLangRow").classList.toggle("hidden", !S.camPill); $("payPauseSw").checked = S.payPause !== false; $("darkSw").checked = !!S.dark; $("ver").textContent = S.version;
     $("hindiSw").checked = !!S.deva; writesIn();
     renderPerms();
     dlg.showModal();
@@ -964,6 +967,8 @@ dialog.sheet::backdrop{background:rgba(23,23,12,.35)}
   };
   $("holdSel").onchange = e => set("hold", e.target.value);
   $("bubbleSw").onchange = e => set("bubble", e.target.checked);
+  $("camPillSw").onchange = e => { set("camPill", e.target.checked); $("camPillLangRow").classList.toggle("hidden", !e.target.checked); };
+  $("camPillLangSel").onchange = e => set("camPillLang", e.target.value);
   $("payPauseSw").onchange = e => set("payPause", e.target.checked);
   $("fixWrite").onchange = e => set("fixWrite", e.target.checked);
   $("autoCopy").onchange = e => set("autoCopy", e.target.checked);

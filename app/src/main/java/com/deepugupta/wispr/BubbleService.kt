@@ -51,6 +51,13 @@ class BubbleService : AccessibilityService() {
     private var view: BubbleView? = null
     private val lp = WindowManager.LayoutParams()
     private var shown = false
+    private var camPill: CameraPillView? = null
+    private val camLp = WindowManager.LayoutParams()
+    private var camShown = false
+    private var camActive = false
+    private var camBusy = false
+    private val cardViews = ArrayList<View>()
+    private var lastCardPkg: String? = null
     private var st = St.IDLE
     private lateinit var inserter: Inserter
     private lateinit var panel: Panel
@@ -106,6 +113,20 @@ class BubbleService : AccessibilityService() {
         lp.format = PixelFormat.TRANSLUCENT
         placeSide()
         lp.y = 0
+
+        camPill = CameraPillView(this).apply {
+            setOnClickListener { toggleCameraTranslate() }
+        }
+        camLp.width = WindowManager.LayoutParams.WRAP_CONTENT
+        camLp.height = WindowManager.LayoutParams.WRAP_CONTENT
+        camLp.type = WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+        camLp.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+        camLp.format = PixelFormat.TRANSLUCENT
+        camLp.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+        camLp.y = dp(6f)
     }
 
     private var centred = false
@@ -233,8 +254,15 @@ class BubbleService : AccessibilityService() {
                 return
             }
             h.removeCallbacks(evalRun)
+            hideCamPill()
+            clearScreenCards()
             if (st == St.IDLE || st == St.PASTE) hide()
             return
+        }
+        if (camActive && pkg != null && pkg != packageName && pkg != lastCardPkg && event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            clearScreenCards()
+            lastCardPkg = pkg
+            h.postDelayed({ if (camActive) scanAndTranslateScreen() }, 250)
         }
         h.removeCallbacks(evalRun)
         h.postDelayed(evalRun, 90)
@@ -256,6 +284,13 @@ class BubbleService : AccessibilityService() {
             val r = Rect()
             ime.getBoundsInScreen(r)
             if (r.top > 0) imeTop = r.top
+        }
+        val activePkgTop = runCatching { rootInActiveWindow?.packageName?.toString() }.getOrNull()
+        if (store.bool("camPill") && !PaymentShield.isProtected(activePkgTop) && !(::panel.isInitialized && panel.isOpen)) {
+            showCamPill()
+        } else {
+            hideCamPill()
+            if (!store.bool("camPill")) { camActive = false; clearScreenCards() }
         }
         if (st == St.REC || st == St.WORK || st == St.RETRY) { show(); return }
         if (::panel.isInitialized && panel.isOpen) { hide(); return }
@@ -564,11 +599,130 @@ class BubbleService : AccessibilityService() {
 
     fun toast(m: String) { h.post { Toast.makeText(applicationContext, m, Toast.LENGTH_SHORT).show() } }
 
+    private fun showCamPill() {
+        val v = camPill ?: return
+        val lang = store.str("camPillLang").ifBlank { "hi" }
+        val pState = when {
+            camBusy -> CameraPillView.State.WORKING
+            camActive -> CameraPillView.State.ON
+            else -> CameraPillView.State.IDLE
+        }
+        v.setPillState(pState, lang)
+        if (!camShown) {
+            try { wm.addView(v, camLp); camShown = true } catch (_: Exception) {}
+        }
+    }
+
+    private fun hideCamPill() {
+        val v = camPill ?: return
+        if (camShown) {
+            runCatching { wm.removeView(v) }
+            camShown = false
+        }
+    }
+
+    private fun clearScreenCards() {
+        for (cv in cardViews) runCatching { wm.removeView(cv) }
+        cardViews.clear()
+    }
+
+    private fun toggleCameraTranslate() {
+        if (camBusy) return
+        if (camActive) {
+            camActive = false
+            clearScreenCards()
+            showCamPill()
+            return
+        }
+        if (store.apiKey.isBlank() && store.geminiKey.isBlank() && store.geminiKey2.isBlank() && store.geminiKey3.isBlank()) {
+            toast("Open Vani and add your Gemini or Groq key first")
+            return
+        }
+        camActive = true
+        showCamPill()
+        scanAndTranslateScreen()
+    }
+
+    private data class ScreenLine(val text: String, val bounds: Rect)
+
+    private fun collectVisibleLines(node: AccessibilityNodeInfo?, out: MutableList<ScreenLine>, sw: Int, sh: Int) {
+        if (node == null || out.size >= 14) return
+        val raw = node.text?.toString()?.trim().orEmpty()
+        if (raw.length >= 2 && raw.length <= 240 && !node.isPassword && !node.isEditable && node.childCount == 0) {
+            val r = Rect()
+            node.getBoundsInScreen(r)
+            val isTimeOnly = raw.matches(Regex("^\d{1,2}:\d{2}(\s?[APMapm]{2})?$"))
+            if (!isTimeOnly && r.width() > dp(48f) && r.height() > dp(14f) && r.top > dp(85f) && r.bottom < sh - dp(80f)) {
+                if (out.none { it.text == raw }) out.add(ScreenLine(raw, r))
+            }
+        }
+        for (i in 0 until node.childCount) {
+            collectVisibleLines(node.getChild(i), out, sw, sh)
+        }
+    }
+
+    private fun scanAndTranslateScreen() {
+        val root = runCatching { rootInActiveWindow }.getOrNull() ?: return
+        val pkg = root.packageName?.toString()
+        if (pkg == packageName || PaymentShield.isProtected(pkg)) return
+        lastCardPkg = pkg
+        val lines = ArrayList<ScreenLine>()
+        collectVisibleLines(root, lines, screenW(), screenH())
+        if (lines.isEmpty()) {
+            camActive = false
+            showCamPill()
+            toast("No readable chat lines found")
+            return
+        }
+        val target = store.str("camPillLang").ifBlank { "hi" }
+        camBusy = true
+        showCamPill()
+        Engine.translateScreenBatch(this, lines.map { it.text }, target) { map ->
+            camBusy = false
+            if (!camActive) { showCamPill(); return@translateScreenBatch }
+            clearScreenCards()
+            val maxW = (screenW() * 0.78f).toInt()
+            for (item in lines) {
+                val tr = map[item.text] ?: continue
+                val card = ScreenCardView(this, tr) {
+                    // Exact same pipeline as mic dictation: deliver(text) -> WisprImeService.commitFromOrb / Inserter
+                    clearScreenCards()
+                    camActive = false
+                    showCamPill()
+                    deliver(tr)
+                }
+                val clp = WindowManager.LayoutParams().apply {
+                    width = WindowManager.LayoutParams.WRAP_CONTENT
+                    height = WindowManager.LayoutParams.WRAP_CONTENT
+                    type = WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+                    flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                        WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                    format = PixelFormat.TRANSLUCENT
+                    gravity = Gravity.TOP or Gravity.START
+                    x = item.bounds.left.coerceIn(dp(10f), maxOf(dp(10f), screenW() - maxW))
+                    y = (item.bounds.bottom + dp(4f)).coerceIn(dp(92f), maxOf(dp(92f), screenH() - dp(120f)))
+                }
+                try {
+                    wm.addView(card, clp)
+                    cardViews.add(card)
+                } catch (_: Exception) {}
+            }
+            if (cardViews.isEmpty()) {
+                camActive = false
+                toast("Could not translate screen lines")
+            }
+            showCamPill()
+        }
+    }
+
     private fun cleanup() {
         if (instance === this) instance = null
         if (::store.isInitialized) store.removeListener(storeListener)
         if (::recorder.isInitialized) recorder.cancel()
         if (::panel.isInitialized) panel.close()
+        clearScreenCards()
+        hideCamPill()
         hide()
         h.removeCallbacksAndMessages(null)
     }

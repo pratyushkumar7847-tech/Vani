@@ -997,6 +997,88 @@ object Engine {
         throw last ?: GroqError("No text model available.", false)
     }
 
+    private val screenCache = android.util.LruCache<String, String>(200)
+
+    /**
+     * Translates visible screen chat lines using Vani's EXACT Stage-2 Gemini+Groq engine
+     * with temperature=0.0f (strict polarity lock) and an in-memory cache so translated cards
+     * stay LOCKED and never flicker or revert.
+     */
+    fun translateScreenBatch(
+        ctx: Context,
+        lines: List<String>,
+        target: String,
+        onDone: (Map<String, String>) -> Unit
+    ) {
+        val app = ctx.applicationContext
+        val st = Store.get(app)
+        val cleanLines = lines.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (cleanLines.isEmpty()) { post { onDone(emptyMap()) }; return }
+
+        val result = LinkedHashMap<String, String>()
+        val missing = ArrayList<String>()
+        for (line in cleanLines) {
+            val cached = screenCache.get("$target|$line")
+            if (cached != null) result[line] = cached else missing.add(line)
+        }
+        if (missing.isEmpty()) {
+            post { onDone(result) }
+            return
+        }
+
+        io {
+            val sys = Prompts.screenTranslate(target, st.vocabularyHints(40))
+            val payload = org.json.JSONArray(missing).toString()
+            val gemKeys = preferHealthyGemKeys(app, listOf(st.geminiKey, st.geminiKey2, st.geminiKey3).filter { it.isNotBlank() }, "text")
+            val groqKey = st.apiKey
+            var rawOut = ""
+
+            for (gKey in gemKeys) {
+                try {
+                    val r = Gemini.generateText(gKey, st.geminiModel, sys, payload, temperature = 0.0f, disableThinking = true)
+                    if (r.isNotBlank()) {
+                        clearGemKeyCooldown(gKey, app)
+                        rawOut = r
+                        break
+                    }
+                } catch (ge: GroqError) {
+                    markGemKeyCooldown(app, gKey, "text", ge)
+                }
+            }
+            if (rawOut.isBlank() && groqKey.isNotBlank()) {
+                val chain = CooldownManager.preferHealthy(Models.textChain(st.str("llm")))
+                for (m in chain) {
+                    try {
+                        val r = Groq.chat(groqKey, m, sys, payload, Groq.DEFAULT_BASE)
+                        if (r.isNotBlank()) { rawOut = r; break }
+                    } catch (e: GroqError) {
+                        if (e.code == 429) { CooldownManager.setCooldown(m, e.retryAfterMs, e.isDailyLimit); continue }
+                        if (e.modelGone) continue
+                        break
+                    }
+                }
+            }
+
+            if (rawOut.isNotBlank()) {
+                val cleanedJson = rawOut.trim()
+                    .removePrefix("```json").removePrefix("```")
+                    .removeSuffix("```").trim()
+                val parsed = runCatching { org.json.JSONArray(cleanedJson) }.getOrNull()
+                if (parsed != null && parsed.length() == missing.size) {
+                    for (i in missing.indices) {
+                        val src = missing[i]
+                        val tr = parsed.optString(i, "").trim()
+                        if (tr.isNotEmpty()) {
+                            screenCache.put("$target|$src", tr)
+                            result[src] = tr
+                        }
+                    }
+                }
+            }
+            post { onDone(result) }
+        }
+    }
+
     private fun hasHindiScript(t: String): Boolean = HINDI_SCRIPT.containsMatchIn(t) || Translit.hasArabic(t)
 
     private fun shape(app: Context, st: Store, key: String, raw: String, base: String, typed: String, onStatus: (String) -> Unit, appName: String = ""): String {
