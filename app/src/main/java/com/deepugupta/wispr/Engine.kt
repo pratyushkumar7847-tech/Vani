@@ -730,7 +730,8 @@ object Engine {
             val baseCleanRule = buildString {
                 append("You are the final cleanup & phonetic-context repair pass (Stage 2) for voice dictation. ")
                 append("STEP 1 — THINK FROM CONTEXT: First read the whole transcript to understand the real topic and intent. ")
-                append("Speech recognition often outputs a wrong word that merely SOUNDS like what was spoken (for example: 'sky drive' when talking about jumping/games -> 'skydive'/'skydiving', 'get hub' -> 'GitHub', 'term ox' -> 'Termux', 'wave farm' -> 'waveform', 'play protest' -> 'Play Protect'). ")
+                append("GENERAL PHONETIC DISAMBIGUATION (THINK FOR EVERY AMBIGUOUS WORD): One spoken sound often maps to multiple valid words/acronyms (e.g., 'API key' vs 'APK', 'skydive' vs 'sky drive', 'root' vs 'route', 'cache' vs 'cash', 'byte' vs 'bite', 'GitHub' vs 'get hub', 'Termux' vs 'term ox', 'billed' vs 'build'). ")
+                append("For ANY word or short phrase that sounds awkward, slightly off, or potentially ambiguous, silently consider its homophones / near-homophones and pick the candidate that BEST fits the logical meaning of the entire sentence — never blindly trust the literal ASR spelling when a similar-sounding word clearly makes more sense (e.g., 'Gemini APK' doesn't exist in normal key/model talk -> 'Gemini API key'). ")
                 append("Whenever a word or phrase sounds awkward or nonsensical in that sentence, replace ONLY that word/phrase with the closest similar-sounding real word/term that naturally fits the context. ")
                 append("STEP 2 — STRICT SAFETY FENCE (never over-edit): ")
                 append("1) Only replace words that are phonetically similar AND clearly wrong in context — NEVER touch words that already make sense (e.g., 'car drive', 'Google Drive', 'SkyDrive storage' stay untouched). ")
@@ -774,8 +775,8 @@ object Engine {
             val wordCount = shaped.trim().split(Regex("""\s+""")).count { it.isNotBlank() }
             val translateNeedsStage2 = isTranslateMode && (
                 !singlePassComplete ||
-                (activeTarget == "en" && hasHindiScript(shaped)) ||
-                (activeTarget == "hinglish" && hasHindiScript(shaped))
+                hasHindiScript(shaped) ||
+                (activeTarget !in setOf("en", "hinglish"))
             )
             val turboSinglePassSkip = singlePassComplete && !isPromptIntent && !isDeleteIntent && !wantAgg &&
                 !translateNeedsStage2 && (st.bool("deva") || !hasHindiScript(shaped) || isSpecificForeignLang)
@@ -785,7 +786,7 @@ object Engine {
                 val allowExpansion = isPromptIntent || wantAgg || isTranslateMode
                 val mustBeRoman = !st.bool("deva") && !isTranslateMode && !isSpecificForeignLang
                 val stage2Temp = if (isPromptIntent) 0.45 else 0.15
-                val disableThink = !isPromptIntent && !wantAgg
+                val disableThink = !isPromptIntent && !wantAgg && !(isTranslateMode && activeTarget !in setOf("en", "hinglish"))
 
                 fun isGoodStage2(candidate: String): Boolean {
                     if (candidate.isBlank()) return false
