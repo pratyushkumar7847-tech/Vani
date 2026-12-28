@@ -1035,7 +1035,7 @@ object Engine {
 
             for (gKey in gemKeys) {
                 try {
-                    val r = Gemini.generateText(gKey, st.geminiModel, sys, payload, temperature = 0.0f, disableThinking = true)
+                    val r = Gemini.generateText(gKey, st.geminiModel, sys, payload, temperature = 0.0, disableThinking = true)
                     if (r.isNotBlank()) {
                         clearGemKeyCooldown(gKey, app)
                         rawOut = r
