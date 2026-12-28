@@ -436,7 +436,7 @@ class BubbleView(ctx: Context) : View(ctx) {
         }
 
         rotY += curRotY * dt
-        rotX = 0.22f + sin(simTime * 0.45f) * 0.16f + curRotX * 0.4f
+        rotX = 0.20f + sin(simTime * 0.30f) * 0.05f + curRotX * 0.20f
 
         val cosY = cos(rotY)
         val sinY = sin(rotY)
@@ -482,10 +482,10 @@ class BubbleView(ctx: Context) : View(ctx) {
             }
             if (curAudio > 0.01f) {
                 val polar = acos(z2.coerceIn(-1f, 1f))
-                disp += curAudio * sin(polar * 9.5f - simTime * 4.8f) * audioEnv * 0.068f
+                disp += curAudio * sin(polar * 7.5f - simTime * 2.0f) * audioEnv * 0.056f
             }
             if (curVoice > 0.01f) {
-                disp += curVoice * sin(y2 * 6.8f + simTime * 5.6f) * cos(x2 * 4.8f - simTime * 3.9f) * voiceEnv * 0.092f
+                disp += curVoice * sin(y2 * 5.2f + simTime * 2.1f) * cos(x2 * 3.8f - simTime * 1.6f) * voiceEnv * 0.068f
             }
             if (curJitter > 0.01f) {
                 disp += curJitter * sin((x2 * 12.0f - y2 * 9.0f) + simTime * 8.5f) * cos(z2 * 10.0f - simTime * 6.0f) * 0.064f
@@ -512,19 +512,19 @@ class BubbleView(ctx: Context) : View(ctx) {
             val lum = ((ndotl.pow(1.28f) * 0.72f + crest * 0.44f + rimLight * 0.16f) * curContrast)
                 .coerceIn(0f, 1f) * frontFade
 
-            val alpha = if (lum < 0.06f) 0f else min(0.98f, 0.08f + lum * 0.92f)
+            val alpha = if (lum < 0.025f) 0f else min(1.0f, 0.22f + lum * 0.78f)
             if (alpha <= 0.02f) continue
 
             val sc = fov / (fov - pz)
             val sx = cx + shakeX + x2 * radius * sc
             val sy = cy + y2 * radius * sc
-            val dotSize = (0.72f + lum * 0.72f + (rnd - 0.5f) * 0.16f) * sc * sizeScale * DOT_BOOST
+            val dotSize = MOB_DOT_DIAM_MIP0 * (0.58f + lum * 0.56f + (rnd - 0.5f) * 0.10f) * sc
 
             if (z2 < 0f) {
                 backSx[backCount] = sx
                 backSy[backCount] = sy
                 backSize[backCount] = dotSize
-                backAlpha[backCount] = alpha * 0.55f
+                backAlpha[backCount] = alpha * 0.58f
                 backCount++
             } else {
                 frontSx[frontCount] = sx
@@ -544,7 +544,7 @@ class BubbleView(ctx: Context) : View(ctx) {
             val a = (backAlpha[i] * 255f).toInt().coerceIn(0, 255)
             dotPaint.color = Color.argb(a, ir, ig, ib)
             val hs = backSize[i] * 0.5f
-            c.drawRect(backSx[i] - hs, backSy[i] - hs, backSx[i] + hs, backSy[i] + hs, dotPaint)
+            c.drawCircle(backSx[i], backSy[i], hs, dotPaint)
         }
 
         // Pass 2: Pure black occlusion core (exact qqin3/ripple-orb 0.93x trick!)
@@ -555,28 +555,28 @@ class BubbleView(ctx: Context) : View(ctx) {
             val a = (frontAlpha[i] * 255f).toInt().coerceIn(0, 255)
             dotPaint.color = Color.argb(a, ir, ig, ib)
             val hs = frontSize[i] * 0.5f
-            c.drawRect(frontSx[i] - hs, frontSy[i] - hs, frontSx[i] + hs, frontSy[i] + hs, dotPaint)
+            c.drawCircle(frontSx[i], frontSy[i], hs, dotPaint)
         }
     }
 
     private companion object {
-        const val PARTICLES = 2850
+        const val PARTICLES = 680
         const val MAX_RIPPLES = 4
         const val MIP0 = 256
         const val MIP1 = 128
         const val MIP0_ORB_R = 104f
         const val FOV_RATIO = 5.266667f // exact 1.58 / 0.30 from qqin3/ripple-orb
-        const val DOT_BOOST = 1.05f     // delicate crisp micro-dots matching qqin3/ripple-orb
+        const val MOB_DOT_DIAM_MIP0 = 4.72f // exact 1.55px bead at 84dp after 256->128->84dp mipmap
 
         const val LX = -0.52f
         const val LY = -0.56f
         const val LZ = 0.645f
 
-        val P_THINKING = Preset(0.18f, 0.10f, 0.056f, 5.0f, 1.45f, 0.0f, 0.00f, 0.0f, 0.0f, 236f, 236f, 238f, 1.15f)
-        val P_SEARCHING = Preset(0.26f, -0.14f, 0.082f, 4.4f, 2.10f, 1.0f, 0.00f, 0.0f, 0.0f, 244f, 244f, 246f, 1.25f)
-        val P_LISTENING = Preset(0.16f, 0.06f, 0.062f, 8.6f, 2.25f, 0.0f, 1.00f, 0.0f, 0.0f, 238f, 240f, 244f, 1.18f)
-        val P_SPEAKING = Preset(0.20f, 0.08f, 0.088f, 6.4f, 2.65f, 0.0f, 0.30f, 0.85f, 0.0f, 248f, 248f, 250f, 1.28f)
-        val P_DONE = Preset(0.10f, 0.04f, 0.020f, 4.0f, 1.10f, 0.0f, 0.00f, 0.0f, 0.0f, 222f, 242f, 228f, 1.08f)
-        val P_ERROR = Preset(0.18f, -0.12f, 0.072f, 10.0f, 3.60f, 0.0f, 0.00f, 0.0f, 0.8f, 224f, 108f, 108f, 1.26f)
+        val P_THINKING = Preset(0.12f, 0.06f, 0.052f, 4.8f, 1.20f, 0.0f, 0.00f, 0.0f, 0.0f, 238f, 238f, 240f, 1.20f)
+        val P_SEARCHING = Preset(0.15f, -0.06f, 0.074f, 4.4f, 1.60f, 1.0f, 0.00f, 0.0f, 0.0f, 246f, 246f, 248f, 1.28f)
+        val P_LISTENING = Preset(0.11f, 0.04f, 0.056f, 7.2f, 1.45f, 0.0f, 0.90f, 0.0f, 0.0f, 240f, 242f, 246f, 1.22f)
+        val P_SPEAKING = Preset(0.12f, 0.05f, 0.072f, 5.6f, 1.65f, 0.0f, 0.25f, 0.72f, 0.0f, 250f, 250f, 252f, 1.30f)
+        val P_DONE = Preset(0.08f, 0.03f, 0.020f, 4.0f, 0.95f, 0.0f, 0.00f, 0.0f, 0.0f, 222f, 242f, 228f, 1.12f)
+        val P_ERROR = Preset(0.12f, -0.06f, 0.064f, 8.8f, 2.60f, 0.0f, 0.00f, 0.0f, 0.7f, 224f, 108f, 108f, 1.28f)
     }
 }
