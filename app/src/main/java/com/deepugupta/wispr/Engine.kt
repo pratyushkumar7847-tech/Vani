@@ -785,7 +785,7 @@ object Engine {
             if (!fastShortSkip) { // Full Stage-2 with Hedged Parallel Race (Gemini + Groq LPU) for 100% accuracy + Ultra speed
                 val allowExpansion = isPromptIntent || wantAgg || isTranslateMode
                 val mustBeRoman = !st.bool("deva") && !isTranslateMode && !isSpecificForeignLang
-                val stage2Temp = if (isPromptIntent) 0.45 else 0.15
+                val stage2Temp = when { isTranslateMode -> 0.0; isPromptIntent -> 0.45; else -> 0.15 }
                 val disableThink = !isPromptIntent && !wantAgg && !(isTranslateMode && activeTarget !in setOf("en", "hinglish"))
 
                 fun isGoodStage2(candidate: String): Boolean {
@@ -836,7 +836,14 @@ object Engine {
 
                 var winner = ""
                 var fallbackCandidate = ""
-                if (textGemKeys.isNotEmpty() && key.isNotBlank()) {
+                val preferGeminiTranslate = isTranslateMode && activeTarget !in setOf("en", "hinglish") && textGemKeys.isNotEmpty()
+                if (preferGeminiTranslate) {
+                    val res = runGeminiStage2()
+                    if (isGoodStage2(res)) winner = res else if (key.isNotBlank()) {
+                        val gRes = runGroqStage2()
+                        if (isGoodStage2(gRes)) winner = gRes else fallbackCandidate = res.ifBlank { gRes }
+                    } else fallbackCandidate = res
+                } else if (textGemKeys.isNotEmpty() && key.isNotBlank()) {
                     // Parallel Race: Groq LPU (500-1000 tok/s) vs Gemini Hydrogen (thinkingBudget=0)
                     val ecs = ExecutorCompletionService<String>(pool)
                     val fGroq = ecs.submit { runGroqStage2() }
@@ -1035,7 +1042,7 @@ object Engine {
 
             for (gKey in gemKeys) {
                 try {
-                    val r = Gemini.generateText(gKey, st.geminiModel, sys, payload, temperature = 0.0, disableThinking = true)
+                    val r = Gemini.generateText(gKey, st.geminiModel, sys, payload, temperature = 0.0, disableThinking = false)
                     if (r.isNotBlank()) {
                         clearGemKeyCooldown(gKey, app)
                         rawOut = r
