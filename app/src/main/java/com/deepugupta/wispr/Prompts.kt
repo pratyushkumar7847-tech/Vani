@@ -84,11 +84,17 @@ object Prompts {
 
     private const val POLARITY_LOCK =
         " EXACT MEANING & POLARITY LOCK (CRITICAL): Translate every word and sentence with 100% faithful meaning in BOTH directions — what the user speaks and what the other person writes. " +
-        "NEVER flip an affirmative statement into a negative or a negative into an affirmative, NEVER add or drop negation, NEVER change a question into a statement (or vice versa), NEVER alter pronouns (I/you/he/she/we/they), tense (past/present/future), numbers, or names, and NEVER guess, soften, paraphrase, or invent anything not in the original message."
+        "NEVER flip an affirmative statement into a negative or a negative into an affirmative, NEVER add or drop negation ('not', 'never', 'no', 'don't', 'doesn't', 'nahi', 'mat'), NEVER change a question into a statement (or vice versa), NEVER alter pronouns (I/you/he/she/we/they), tense (yesterday/past/present/future), numbers, or names, and NEVER guess, soften, paraphrase, or invent anything not in the original message."
+
+    private const val PROPER_NOUN_LOCK =
+        " PROPER NOUN & LANGUAGE LOCK (CRITICAL): Preserve EVERY person name, character name, anime/manga/movie/game title, brand, app name, and language/nationality word with exact identity. " +
+        "NEVER swap one language or nationality for another (e.g., 'Japanese' MUST stay 'Japanese' / '日本'/'日语', NEVER turn into 'Chinese'/'中文' just because the target language is Chinese). " +
+        "Use the exact standard official name if universally known (e.g., Hunter x Hunter -> 《全职猎人》, Hisoka -> 西索, Throne of Seal -> 《神印王座》); if unsure of an official translation, keep the original name verbatim in Latin letters rather than replacing it with a vague phrase like 'this show' or 'that person'. " +
+        "DO NOT guess or substitute unfamiliar words with unrelated topic words."
 
     fun translate(code: String): String =
-        if (code == "hinglish") "Translate the dictated text into natural Hinglish. Natural and fluent, same tone." + POLARITY_LOCK + FORMAT + HINGLISH_RULES + GUARD
-        else "Translate the dictated text into ${langName(code)}. Natural and fluent, same tone. Use the native script of ${langName(code)}.$POLARITY_LOCK$FORMAT$FAST$GUARD"
+        if (code == "hinglish") "Translate the dictated text into natural Hinglish. Natural and fluent, same tone." + POLARITY_LOCK + PROPER_NOUN_LOCK + FORMAT + HINGLISH_RULES + GUARD
+        else "Translate the dictated text into ${langName(code)}. Natural and fluent, same tone. Use the native script of ${langName(code)}.$POLARITY_LOCK$PROPER_NOUN_LOCK$FORMAT$GUARD"
 
     /**
      * Dedicated bidirectional screen-message translator for Vani's Camera-Cutout Dynamic Island Pill.
