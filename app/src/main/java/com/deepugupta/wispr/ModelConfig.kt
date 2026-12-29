@@ -28,7 +28,7 @@ object ModelConfig {
     const val LIVE_SETUP_WAIT_MS = 450L
     const val LIVE_FINAL_DEADLINE_MS = 2600L
     const val STAGE2_ROMAN_DEADLINE_MS = 950L
-    const val PREWARM_MIN_INTERVAL_MS = 25_000L
+    const val PREWARM_MIN_INTERVAL_MS = 240_000L // 4m window matching OkHttp 5m pool keepalive
 
     // --- Network Timeouts (seconds) ---
     const val CONNECT_TIMEOUT_SEC = 6L

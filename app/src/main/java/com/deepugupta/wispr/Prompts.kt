@@ -92,9 +92,15 @@ object Prompts {
         "Use the exact standard official name if universally known (e.g., Hunter x Hunter -> 《全职猎人》, Hisoka -> 西索, Throne of Seal -> 《神印王座》); if unsure of an official translation, keep the original name verbatim in Latin letters rather than replacing it with a vague phrase like 'this show' or 'that person'. " +
         "DO NOT guess or substitute unfamiliar words with unrelated topic words."
 
-    fun translate(code: String): String =
-        if (code == "hinglish") "Translate the dictated text into natural Hinglish. Natural and fluent, same tone." + POLARITY_LOCK + PROPER_NOUN_LOCK + FORMAT + HINGLISH_RULES + GUARD
-        else "Translate the dictated text into ${langName(code)}. Natural and fluent, same tone. Use the native script of ${langName(code)}.$POLARITY_LOCK$PROPER_NOUN_LOCK$FORMAT$GUARD"
+    private const val CODE_MIX_LOCK =
+        " CODE-MIX & DIALECT UNDERSTANDING (ALL LANGUAGES): Focus on the speaker's main sentence language. " +
+        "When occasional regional dialect, colloquial slang, or secondary-language words appear inside the sentence, first resolve their exact meaning in the speaker's main language from context, then translate the complete sentence accurately — never shift the whole output into that dialect, drop the word, or substitute an unrelated similar-sounding word."
+
+    fun translate(code: String, sourceLang: String = ""): String {
+        val srcHint = if (sourceLang.isNotBlank() && sourceLang != "auto") " Primary spoken language/dialect hint: ${langName(sourceLang)}." else ""
+        return if (code == "hinglish") "Translate the dictated text into natural Hinglish. Natural and fluent, same tone." + srcHint + CODE_MIX_LOCK + POLARITY_LOCK + PROPER_NOUN_LOCK + FORMAT + HINGLISH_RULES + GUARD
+        else "Translate the dictated text into ${langName(code)}. Natural and fluent, same tone. Use the native script of ${langName(code)}.$srcHint$CODE_MIX_LOCK$POLARITY_LOCK$PROPER_NOUN_LOCK$FORMAT$GUARD"
+    }
 
     /**
      * Dedicated bidirectional screen-message translator for Vani's Camera-Cutout Dynamic Island Pill.
@@ -129,7 +135,7 @@ object Prompts {
         "mr" to "Marathi", "gu" to "Gujarati", "kn" to "Kannada", "ml" to "Malayalam", "pa" to "Punjabi", "or" to "Odia",
         "as" to "Assamese", "ur" to "Urdu", "ne" to "Nepali", "sd" to "Sindhi", "si" to "Sinhala", "ar" to "Arabic",
         "es" to "Spanish", "fr" to "French", "de" to "German", "pt" to "Portuguese", "ru" to "Russian", "zh" to "Chinese",
-        "ja" to "Japanese", "ko" to "Korean", "id" to "Indonesian"
+        "ja" to "Japanese", "ko" to "Korean", "id" to "Indonesian", "bgc" to "Haryanvi", "tr" to "Turkish"
     )
 
     fun langName(code: String): String = NAMES[code] ?: "English"

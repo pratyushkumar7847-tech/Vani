@@ -1088,7 +1088,7 @@ object Engine {
 
         if (mode == "translate") {
             val target = st.str("target")
-            val t = try { runGuarded(Prompts.translate(target), raw, translate = true) } catch (e: GroqError) { raw }
+            val t = try { runGuarded(Prompts.translate(target, lang), raw, translate = true) } catch (e: GroqError) { raw }
             if (t.isEmpty()) return ""
             return if (target == "hinglish") forceRoman(app, st, key, t, base, onStatus) else t
         }

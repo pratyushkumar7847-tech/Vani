@@ -13,6 +13,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 object Gemini {
     const val TRANSCRIBE_MODEL = ModelConfig.GEMINI_TRANSCRIBE_MODEL
@@ -30,11 +31,26 @@ object Gemini {
         .retryOnConnectionFailure(true)
         .build()
 
-    /** Fire-and-forget TLS socket warm-up called when recording starts so upload is instant. */
+    private val warmHttp: OkHttpClient by lazy {
+        http.newBuilder()
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(4, TimeUnit.SECONDS)
+            .writeTimeout(4, TimeUnit.SECONDS)
+            .callTimeout(4, TimeUnit.SECONDS)
+            .build()
+    }
+    private val warmInFlight = AtomicBoolean(false)
+
+    /** Fire-and-forget TLS socket warm-up sharing main pool (4s cap + in-flight dedup). */
     fun prewarm() {
-        runCatching {
-            val req = Request.Builder().url("https://generativelanguage.googleapis.com/").head().build()
-            http.newCall(req).execute().close()
+        if (!warmInFlight.compareAndSet(false, true)) return
+        try {
+            runCatching {
+                val req = Request.Builder().url("https://generativelanguage.googleapis.com/").head().build()
+                warmHttp.newCall(req).execute().close()
+            }
+        } finally {
+            warmInFlight.set(false)
         }
     }
 

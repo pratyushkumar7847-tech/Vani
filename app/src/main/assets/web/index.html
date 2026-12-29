@@ -15,24 +15,24 @@
 <title>Vani</title>
 <style>
 :root{
-  --bg: #fbf7f2;
-  --surface: #fffdfa;
-  --sunk: #f3ece4;
-  --line: #e4dbd0;
-  --ink: #191911;
-  --ink-2: #53534a;
-  --ink-3: #6a6962;
-  --accent: #1b3de8;
-  --accent-press: #0a1a78;
-  --accent-soft: #e3e9ff;
+  --bg: #f6f7fb;
+  --surface: #ffffff;
+  --sunk: #eceff5;
+  --line: #e2e6f0;
+  --ink: #11131a;
+  --ink-2: #4b5563;
+  --ink-3: #6b7280;
+  --accent: #2563eb;
+  --accent-press: #1d4ed8;
+  --accent-soft: #e8f0ff;
   --accent-ink: #ffffff;
-  --ok: #2e854d;
-  --ok-soft: #def6e3;
-  --err: #be2f2c;
-  --err-soft: #ffe7e4;
+  --ok: #16a34a;
+  --ok-soft: #dcfce7;
+  --err: #dc2626;
+  --err-soft: #fee2e2;
 
   --space-2xs:4px; --space-xs:8px; --space-sm:12px; --space-md:16px; --space-lg:24px; --space-xl:32px; --space-2xl:48px;
-  --r-sm:10px; --r-md:14px; --r-lg:22px;
+  --r-sm:12px; --r-md:16px; --r-lg:24px;
   --ease-out: cubic-bezier(0.16,1,0.3,1);
   --ease-in: cubic-bezier(0.7,0,0.84,0);
   --shadow-sm: 0 1px 2px rgba(47,46,35,.06), 0 1px 1px rgba(47,46,35,.04);
@@ -61,7 +61,8 @@ button{cursor:pointer;background:none;border:0}
 header{display:flex;align-items:center;justify-content:space-between;padding-block:var(--space-xs) var(--space-lg)}
 .brand{display:flex;align-items:baseline;gap:var(--space-xs)}
 .wordmark{font-size:1.75rem;font-weight:800;letter-spacing:-0.045em;line-height:1;display:flex;align-items:center;gap:6px}
-.wordmark .dot{width:9px;height:9px;border-radius:50%;background:var(--accent);display:inline-block;transform:translateY(-1px)}
+.wordmark .dot{width:9px;height:9px;border-radius:50%;background:var(--accent);display:inline-block;transform:translateY(-1px);box-shadow:0 0 0 4px var(--accent-soft)}
+.ver-pill{font-size:.6875rem;font-weight:700;letter-spacing:.02em;padding:2px 8px;border-radius:999px;background:var(--accent-soft);color:var(--accent);border:1px solid color-mix(in srgb,var(--accent) 25%,transparent);transform:translateY(-2px)}
 .icon-btn{width:44px;height:44px;border-radius:50%;display:grid;place-items:center;color:var(--ink-2);transition:background .2s var(--ease-out),color .2s}
 .icon-btn:hover{background:var(--sunk);color:var(--ink)}
 .icon-btn:active{transform:scale(.94)}
@@ -90,6 +91,7 @@ main{display:flex;flex-direction:column;min-height:0}
 .editor{
   flex:none; display:flex; flex-direction:column; background:var(--surface); border:1px solid var(--line);
   border-radius:var(--r-lg); overflow:hidden; min-height:clamp(340px, 47dvh, 460px);
+  box-shadow:var(--shadow-sm); transition:border-color .22s var(--ease-out), box-shadow .22s var(--ease-out);
 }
 .editor textarea{
   flex:1; width:100%; resize:none; border:0; background:transparent; padding:var(--space-lg);
@@ -224,9 +226,9 @@ dialog.sheet::backdrop{background:rgba(23,23,12,.35)}
   color-scheme: dark;
   --bg:#060b1d; --surface:#0c1430; --sunk:#121e44; --line:#1f3068;
   --ink:#eef2ff; --ink-2:#c7d2fe; --ink-3:#8fa0d4;
-  --accent:#4a6fff; --accent-press:#7390ff; --accent-soft:#141e42; --accent-ink:#050b1f;
-  --ok:#4cc38a; --ok-soft:#1b3326; --err:#ff6b5e; --err-soft:#3a1f1c; --rec:#e5484d;
-  --shadow-sm: 0 1px 2px rgba(0,0,0,.4); --shadow-lg: 0 18px 40px -18px rgba(0,0,0,.8);
+  --accent:#4a6fff; --accent-press:#7390ff; --accent-soft:#141e42; --accent-ink:#eef2ff;
+  --ok:#34d399; --ok-soft:rgba(52,211,153,.14); --err:#f87171; --err-soft:rgba(248,113,113,.14); --rec:#ef4444;
+  --shadow-sm: 0 2px 10px rgba(0,0,0,.35); --shadow-lg: 0 24px 60px -18px rgba(0,0,0,.85);
 }
 :root[data-theme="dark"] dialog.sheet::backdrop{background:rgba(0,0,0,.55)}
 .head-actions{display:flex;gap:2px}
@@ -266,7 +268,7 @@ dialog.sheet::backdrop{background:rgba(23,23,12,.35)}
 <div class="app">
   <header>
     <div class="brand">
-      <div class="wordmark" aria-label="Wispr">Vani<i class="dot"></i></div><div style="font-size:10.5px;font-weight:600;color:#4A6FFF;letter-spacing:0.2px;margin-top:2px">Vani v1.6.2 • Mutual Smart Lock</div>
+      <div class="wordmark" aria-label="Vani">Vani<i class="dot"></i></div><span class="ver-pill">v1.9.20 • 29 Lang</span>
     </div>
     <div class="head-actions">
     <button class="icon-btn" id="themeBtn" aria-label="Dark mode" aria-pressed="false"><svg class="sun" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg><svg class="moon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg></button>
@@ -293,7 +295,7 @@ dialog.sheet::backdrop{background:rgba(23,23,12,.35)}
     <!-- onboarding -->
     <section class="onboard hidden" id="onboard">
       <h1>Speak it.<br><em>Vani</em> writes it.</h1>
-      <p class="lead">Talk in Hinglish, Hindi, English or 24 more languages. Powered by <b>Gemini Transcribe 1</b> + <b>4 Hydrogen</b>.</p>
+      <p class="lead">Talk in Hinglish, Hindi, English or 26 more languages. Powered by <b>Gemini Transcribe 1</b> + <b>4 Hydrogen</b>.</p>
       <ol class="steps">
         <li><div><h2>Get a Gemini Transcribe 1 API key</h2><p>Open <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>, sign in, tap <b>Create API key</b> and copy it. It starts with <code>AIza</code>.</p></div></li>
         <li><div><h2>Paste your Gemini Transcribe 1 key</h2>
@@ -468,7 +470,7 @@ dialog.sheet::backdrop{background:rgba(23,23,12,.35)}
 (() => {
   "use strict";
   const N = window.WisprNative;
-  if (!N) { document.body.innerHTML = '<p style="padding:24px;font-family:sans-serif">Wispr runs inside its Android app.</p>'; return; }
+  if (!N) { document.body.innerHTML = '<p style="padding:24px;font-family:sans-serif">Vani runs inside its Android app.</p>'; return; }
 
   /* ---------- data ---------- */
   const LANGS = [
@@ -476,7 +478,7 @@ dialog.sheet::backdrop{background:rgba(23,23,12,.35)}
     ["mr","मराठी Marathi"],["gu","ગુજરાતી Gujarati"],["kn","ಕನ್ನಡ Kannada"],["ml","മലയാളം Malayalam"],["pa","ਪੰਜਾਬੀ Punjabi"],
     ["or","ଓଡ଼ିଆ Odia"],["as","অসমীয়া Assamese"],["ur","اردو Urdu"],["ne","नेपाली Nepali"],["sd","سنڌي Sindhi"],["si","සිංහල Sinhala"],
     ["ar","العربية Arabic"],["es","Español"],["fr","Français"],["de","Deutsch"],["pt","Português"],["ru","Русский"],
-    ["zh","中文 Chinese"],["ja","日本語 Japanese"],["ko","한국어 Korean"],["id","Bahasa Indonesia"]
+    ["zh","中文 Chinese"],["ja","日本語 Japanese"],["ko","한국어 Korean"],["id","Bahasa Indonesia"],["bgc","हरियाणवी Haryanvi"],["tr","Türkçe Turkish"]
   ];
   const TARGETS = [["hinglish","Hinglish (Roman Hindi)"], ["hi","हिन्दी Hindi (Devanagari)"], ...LANGS.filter(l => l[0] !== "auto").map(([c,n]) => [c, c === "en" ? "English" : n])];
   const langName = c => c === "hinglish" ? "Hinglish" : c === "hi" ? "Hindi" : (LANGS.find(l => l[0] === c) || [,"English"])[1].replace(/^\S+\s(?=[A-Z])/,"").replace(" only","").replace(/\s*\(.*\)$/,"");

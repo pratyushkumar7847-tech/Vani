@@ -50,6 +50,7 @@ class GeminiLiveClient(
             "kn" -> "kn-IN"
             "ml" -> "ml-IN"
             "pa" -> "pa-IN"
+            "bgc" -> "hi-IN"
             "ur" -> "ur-PK"
             "zh" -> "zh-CN"
             "ja" -> "ja-JP"

@@ -16,6 +16,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * @param retryable    network / rate limit / server busy: worth trying again
@@ -52,11 +53,26 @@ object Groq {
         .retryOnConnectionFailure(true)
         .build()
 
-    /** Fire-and-forget TLS socket warm-up called when recording starts. */
+    private val warmHttp: OkHttpClient by lazy {
+        http.newBuilder()
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(4, TimeUnit.SECONDS)
+            .writeTimeout(4, TimeUnit.SECONDS)
+            .callTimeout(4, TimeUnit.SECONDS)
+            .build()
+    }
+    private val warmInFlight = AtomicBoolean(false)
+
+    /** Fire-and-forget TLS socket warm-up sharing main pool (4s cap + in-flight dedup). */
     fun prewarm(base: String = DEFAULT_BASE) {
-        runCatching {
-            val req = Request.Builder().url(base).head().build()
-            http.newCall(req).execute().close()
+        if (!warmInFlight.compareAndSet(false, true)) return
+        try {
+            runCatching {
+                val req = Request.Builder().url(base).head().build()
+                warmHttp.newCall(req).execute().close()
+            }
+        } finally {
+            warmInFlight.set(false)
         }
     }
 
@@ -157,7 +173,7 @@ object Groq {
             .addFormDataPart("model", model)
             .addFormDataPart("response_format", fmt)
             .addFormDataPart("temperature", "0")
-        val wl = force ?: when (lang) { "auto", "or", "en", "hi", "hinglish" -> null; else -> lang }
+        val wl = force ?: when (lang) { "auto", "or", "en", "hi", "hinglish", "bgc" -> null; else -> lang }
         if (wl != null) b.addFormDataPart("language", wl)
         if (!prompt.isNullOrBlank()) b.addFormDataPart("prompt", prompt)
         val req = Request.Builder().url(normalizeBase(baseUrl) + "audio/transcriptions")
