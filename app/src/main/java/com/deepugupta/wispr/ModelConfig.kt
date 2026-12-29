@@ -26,7 +26,7 @@ object ModelConfig {
 
     // --- Ultra Pro Max Live Deadlines (milliseconds) ---
     const val LIVE_SETUP_WAIT_MS = 450L
-    const val LIVE_FINAL_DEADLINE_MS = 1100L
+    const val LIVE_FINAL_DEADLINE_MS = 2600L
     const val STAGE2_ROMAN_DEADLINE_MS = 950L
     const val PREWARM_MIN_INTERVAL_MS = 25_000L
 

@@ -334,7 +334,10 @@ object Engine {
                     "VaniPerf",
                     "Stop->LiveWS=${liveRes.waitMs}ms final=${liveRes.isFinal} len=${liveRes.text.length} failed=${liveRes.failed} code=${liveRes.errorCode}"
                 )
-                if (liveRes.text.isNotBlank()) {
+                val liveWords = liveRes.text.trim().split(Regex("\\s+")).count { it.isNotBlank() }
+                val looksTruncated = (!liveRes.isFinal && tail.durationMs >= 5500L) ||
+                    (tail.durationMs >= 7000L && liveWords < 5)
+                if (liveRes.text.isNotBlank() && !liveRes.failed && !looksTruncated) {
                     if (session.wsKey.isNotBlank()) clearGemKeyCooldown(session.wsKey, app)
                     val st = Store.get(app)
                     val id = UUID.randomUUID().toString()
@@ -631,51 +634,107 @@ object Engine {
                     Crypto.decrypt(f.readBytes())
                 }
                 var lastGemErr: GroqError? = null
-                for ((idx, gKey) in gemKeys.withIndex()) {
-                    try {
-                        val activeLang = st.str("lang")
-                        val turboRes = Gemini.transcribeAudioTurbo(
-                            gKey,
-                            audio,
-                            st.geminiModel,
-                            st.bool("deva"),
-                            st.str("mode"),
-                            st.str("target"),
-                            st.vocabularyHints(),
-                            typed,
-                            appName,
-                            st.bool("aggressive"),
-                            activeLang,
-                            preferSinglePass = true
-                        )
-                        val rawGOut = turboRes.text
-                        val trimmedG = rawGOut.trim()
-                        if (trimmedG == "EMPTY") throw NoSpeech()
-                        val alreadyAgg = st.bool("aggressive")
-                        if (trimmedG == "__CMD_AGGRESSIVE_OFF__" || trimmedG == "__CMD_NORMAL_MODE__" || trimmedG == "__CMD_TRANSLATE_EN_ON__" || (!alreadyAgg && trimmedG == "__CMD_AGGRESSIVE_ON__")) {
-                            shaped = trimmedG
-                            singlePassComplete = true
-                            break
+                val activeLang = st.str("lang")
+                // v1.9.15: Parallel hedge race across the first 2 healthy Gemini keys (Key 1 + Key 2)
+                // for instant speed with zero Groq fallback delay; Key 3 runs only if both fail.
+                val raceKeys = gemKeys.take(2)
+                val backupKeys = gemKeys.drop(2)
+
+                fun callOneGemAudio(gKey: String): Gemini.AudioResult {
+                    return Gemini.transcribeAudioTurbo(
+                        gKey,
+                        audio,
+                        st.geminiModel,
+                        st.bool("deva"),
+                        st.str("mode"),
+                        st.str("target"),
+                        st.vocabularyHints(),
+                        typed,
+                        appName,
+                        st.bool("aggressive"),
+                        activeLang,
+                        preferSinglePass = true
+                    )
+                }
+
+                fun handleTurboSuccess(gKey: String, turboRes: Gemini.AudioResult): Boolean {
+                    val rawGOut = turboRes.text
+                    val trimmedG = rawGOut.trim()
+                    if (trimmedG == "EMPTY") throw NoSpeech()
+                    val alreadyAgg = st.bool("aggressive")
+                    if (trimmedG == "__CMD_AGGRESSIVE_OFF__" || trimmedG == "__CMD_NORMAL_MODE__" || trimmedG == "__CMD_TRANSLATE_EN_ON__" || (!alreadyAgg && trimmedG == "__CMD_AGGRESSIVE_ON__")) {
+                        shaped = trimmedG
+                        singlePassComplete = true
+                        return true
+                    }
+                    val gOut = TranscriptCore.sanitizePostProcessed(rawGOut, "")
+                    if (gOut.isNotBlank()) {
+                        clearGemKeyCooldown(gKey, app)
+                        singlePassComplete = turboRes.singlePassComplete
+                        st.patchItem(id) { it.put("raw", gOut) }
+                        val wantRomanHindi = !st.bool("deva") && st.str("mode") != "translate" &&
+                            (activeLang.isBlank() || activeLang == "auto" || activeLang == "en" || activeLang == "hinglish")
+                        shaped = if (wantRomanHindi && hasHindiScript(gOut) && key.isNotBlank()) {
+                            forceRoman(app, st, key, gOut, base, onStatus)
+                        } else if (wantRomanHindi && hasHindiScript(gOut)) {
+                            Translit.toRoman(gOut)
+                        } else gOut
+                        return true
+                    }
+                    return false
+                }
+
+                if (raceKeys.size >= 2) {
+                    val ecs = java.util.concurrent.ExecutorCompletionService<Pair<String, Result<Gemini.AudioResult>>>(pool)
+                    val futures = raceKeys.map { gk ->
+                        ecs.submit {
+                            try {
+                                Pair(gk, Result.success(callOneGemAudio(gk)))
+                            } catch (e: Exception) {
+                                Pair(gk, Result.failure(e))
+                            }
                         }
-                        val gOut = TranscriptCore.sanitizePostProcessed(rawGOut, "")
-                        if (gOut.isNotBlank()) {
-                            clearGemKeyCooldown(gKey, app)
-                            singlePassComplete = turboRes.singlePassComplete
-                            // Raw transcript protection: persist original Stage-1 output before Stage-2 runs
-                            st.patchItem(id) { it.put("raw", gOut) }
-                            val wantRomanHindi = !st.bool("deva") && st.str("mode") != "translate" &&
-                                (activeLang.isBlank() || activeLang == "auto" || activeLang == "en" || activeLang == "hinglish")
-                            shaped = if (wantRomanHindi && hasHindiScript(gOut) && key.isNotBlank()) {
-                                forceRoman(app, st, key, gOut, base, onStatus)
-                            } else if (wantRomanHindi && hasHindiScript(gOut)) {
-                                Translit.toRoman(gOut)
-                            } else gOut
-                            break
+                    }
+                    for (attempt in raceKeys.indices) {
+                        val done = runCatching { ecs.take().get() }.getOrNull() ?: continue
+                        val (gk, res) = done
+                        if (res.isSuccess) {
+                            val ok = runCatching { handleTurboSuccess(gk, res.getOrThrow()) }
+                            if (ok.getOrDefault(false)) {
+                                futures.forEach { it.cancel(true) }
+                                break
+                            }
+                            ok.exceptionOrNull()?.let { if (it is NoSpeech) throw it }
+                        } else {
+                            val err = res.exceptionOrNull()
+                            if (err is GroqError) {
+                                lastGemErr = err
+                                markGemKeyCooldown(app, gk, "audio", err)
+                                android.util.Log.w("Wispr", "Stage1 Parallel Gemini key failed: ${err.message}")
+                            }
                         }
-                    } catch (ge: GroqError) {
-                        lastGemErr = ge
-                        markGemKeyCooldown(app, gKey, "audio", ge)
-                        android.util.Log.w("Wispr", "Stage1 Gemini key ${idx + 1} failed: ${ge.message}")
+                    }
+                } else {
+                    for ((idx, gKey) in raceKeys.withIndex()) {
+                        try {
+                            if (handleTurboSuccess(gKey, callOneGemAudio(gKey))) break
+                        } catch (ge: GroqError) {
+                            lastGemErr = ge
+                            markGemKeyCooldown(app, gKey, "audio", ge)
+                            android.util.Log.w("Wispr", "Stage1 Gemini key ${idx + 1} failed: ${ge.message}")
+                        }
+                    }
+                }
+
+                if (shaped.isBlank() && backupKeys.isNotEmpty()) {
+                    for ((idx, gKey) in backupKeys.withIndex()) {
+                        try {
+                            if (handleTurboSuccess(gKey, callOneGemAudio(gKey))) break
+                        } catch (ge: GroqError) {
+                            lastGemErr = ge
+                            markGemKeyCooldown(app, gKey, "audio", ge)
+                            android.util.Log.w("Wispr", "Stage1 Backup Gemini key ${idx + 1} failed: ${ge.message}")
+                        }
                     }
                 }
                 if (shaped.isBlank() && lastGemErr != null) {
