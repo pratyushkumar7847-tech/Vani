@@ -5,13 +5,13 @@
   Licensed under the Apache License, Version 2.0 (see LICENSE).
   SPDX-License-Identifier: Apache-2.0
 -->
-<html lang="en" data-owner="Deepu Gupta">
+<html lang="en" data-owner="Deepu Gupta" data-fork-maintainer="Pratyush Kumar (pratyushkumar7847-tech)">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
-<meta name="author" content="Deepu Gupta">
-<meta name="copyright" content="Copyright 2026 Deepu Gupta. Apache-2.0">
+<meta name="author" content="Deepu Gupta; Vani Fork by Pratyush Kumar (pratyushkumar7847-tech)">
+<meta name="copyright" content="Copyright 2026 Deepu Gupta. Vani Fork — Modified &amp; Maintained by Pratyush Kumar (pratyushkumar7847-tech). Apache-2.0">
 <title>Vani</title>
 <style>
 :root{
@@ -403,7 +403,7 @@ dialog.sheet::backdrop{background:rgba(23,23,12,.35)}
       <p class="status" id="keyEditStatus" style="margin:-8px 0 0"></p>
       <button class="link" id="removeKey" style="justify-self:start;color:var(--err)">Remove Groq key</button>
       <p class="legal" id="plusNote">2-Stage Pipeline: Audio = Key 1 (Transcribe 1) → Groq Whisper. Clean (ALWAYS) = Key 2 (4 Hydrogen) → Key 3 (Backup Hydrogen) → Groq.</p>
-      <p class="legal">Stored encrypted (AES-256-GCM, Android Keystore). The app screen never sees your key; only Wispr's secure engine uses it.</p>
+      <p class="legal">Stored encrypted (AES-256-GCM, Android Keystore). The app screen never sees your key; only Vani's secure engine uses it.</p>
       <div class="row"><label for="sttModel">Speech engine<small>Large v3 is most accurate for fast speech</small></label>
         <select class="sel" id="sttModel"></select></div>
       <div class="row"><label for="llmModel">Polish &amp; translate<small>Groq text model</small></label>
@@ -447,7 +447,7 @@ dialog.sheet::backdrop{background:rgba(23,23,12,.35)}
 
     <div class="group" id="updGroup">
       <span class="eyebrow">Updates</span>
-      <div class="row"><label>Wispr v<span id="ver2"></span><small id="updLine">Checks GitHub Releases for new versions</small></label>
+      <div class="row"><label>Vani v<span id="ver2"></span><small id="updLine">Checks GitHub Releases for new versions</small></label>
         <span style="display:flex;gap:6px;flex:none"><button class="btn sm accent hidden" id="updNow">Update</button><button class="btn sm" id="updCheck">Check now</button></span></div>
       <div class="row"><label for="updMode">New versions<small>Auto: downloads on Wi-Fi and verifies it, then one tap installs. Your key and settings stay.</small></label>
         <select class="sel" id="updMode"><option value="auto">Auto download</option><option value="notify">Just notify me</option><option value="off">Off</option></select></div>
@@ -456,8 +456,8 @@ dialog.sheet::backdrop{background:rgba(23,23,12,.35)}
     </div>
 
     <div class="group">
-      <p class="about"><strong>Wispr</strong> · v<span id="ver"></span> · Uses your own Groq key; Groq's own limits apply.</p>
-      <p class="legal" id="legal">Copyright &copy; 2026 Deepu Gupta · Licensed under the Apache License 2.0</p>
+      <p class="about"><strong>Vani</strong> · v<span id="ver"></span> · Uses your own Gemini / Groq keys; free-tier limits apply.</p>
+      <p class="legal" id="legal">Copyright &copy; 2026 Deepu Gupta · Licensed under the Apache License 2.0<br>Vani Fork — Modified &amp; Maintained by Pratyush Kumar (pratyushkumar7847-tech)</p>
     </div>
   </div>
 </dialog>

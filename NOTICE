@@ -11,4 +11,8 @@ they are the official app. Please give your fork a different name and icon.
 Third-party components (bundled via Gradle, each under the Apache License 2.0):
   - OkHttp (Square, Inc.)
   - AndroidX WebKit (The Android Open Source Project)
-Speech and AI features call the Groq API (groq.com) with the user's own key.
+Speech and AI features call the Gemini / Groq APIs with the user's own keys.
+
+Vani Fork — Modified & Maintained by Pratyush Kumar (pratyushkumar7847-tech)
+Repository: https://github.com/pratyushkumar7847-tech/Vani
+Licensed under the Apache License, Version 2.0 (see LICENSE).

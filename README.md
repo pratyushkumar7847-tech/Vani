@@ -36,7 +36,7 @@ No account. No subscription. No 20 MB+ bloat. 100% your own free API keys.
   - **Adaptive Short-Utterance Deadlines:** Short (≤2.6s) Live WS clips cap trailing wait at `1250ms` (`550ms` setup grace) instead of stalling `2600ms`.
   - **Zero-Accuracy-Loss Short Clean Live Fast-Path:** Clean 1–3 word `SMART` Live transcripts skip redundant Stage-2 LLM round-trips (~600–1200ms saved) while **strictly preserving** `CODE_MIX_LOCK`, `PROPER_NOUN_LOCK`, `POLARITY_LOCK`, Chinese CJK guard (`\u4E00..\u9FFF`), Devanagari-to-Roman conversion, Arabic guard, delete/prompt/aggressive intents, and phonetic-repair triggers.
   - **Granular `VaniPerf` Telemetry & Stutter Fix:** Logs `path`, `words`, `chars`, `s1Ms`, `s2Ms`, `spellMs`, and `totalMs` per dictation; fixes the local stutter regex with proper word-boundary backreference.
-- **v1.9.21 FastChat (Included):** Single-pass Chinese (`zh`) CJK validation guard and casual peer-texting tone presets for WeChat, HelloTalk, WhatsApp, Telegram, Instagram, Signal, and LINE.
+- **FastChat Multilingual Polish (Included):** Single-pass Chinese (`zh`) CJK validation guard and casual peer-texting tone presets for WeChat, HelloTalk, WhatsApp, Telegram, Instagram, Signal, and LINE.
 
 ## Build from Source
 
@@ -44,5 +44,6 @@ Push to GitHub and let **GitHub Actions** (`Build Vani APK`) automatically build
 
 ## License & Attribution
 
-Licensed under **Apache-2.0**. Built upon the open-source foundation of [ALWAYSWISPR](https://github.com/DeepuExplainsAi/ALWAYSWISPR) by Deepu Gupta.  
-Modifications and Vani Fork Copyright (c) 2026 Pratyush Kumar (`pratyushkumar7847-tech`).
+Licensed under **Apache-2.0**.  
+`Copyright 2026 Deepu Gupta` — Built upon the open-source foundation of [ALWAYSWISPR](https://github.com/DeepuExplainsAi/ALWAYSWISPR).  
+`Vani Fork — Modified & Maintained by Pratyush Kumar (pratyushkumar7847-tech)`.

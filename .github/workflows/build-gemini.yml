@@ -38,6 +38,8 @@ jobs:
         env:
           WISPR_REPO: ${{ github.repository }}
           WISPR_SELF_UPDATE: "false"
+          WISPR_VERSION_NAME: "1.9.22"
+          WISPR_VERSION_CODE: "50706"
         run: gradle :app:assembleFullRelease :app:assembleKeyboardRelease --no-daemon --stacktrace
 
       - name: Collect APKs
@@ -45,11 +47,13 @@ jobs:
           mkdir -p dist
           cp app/build/outputs/apk/full/release/app-full-release.apk dist/Vani-Orb.apk
           cp app/build/outputs/apk/keyboard/release/app-keyboard-release.apk dist/Vani-Keyboard.apk
+          cp app/build/outputs/apk/full/release/app-full-release.apk dist/Vani-Orb-v1.9.22.apk
+          cp app/build/outputs/apk/keyboard/release/app-keyboard-release.apk dist/Vani-Keyboard-v1.9.22.apk
 
       - name: Upload Vani APKs
         uses: actions/upload-artifact@v6
         with:
-          name: Vani-APK
+          name: Vani-v1.9.22-APK
           path: dist/*.apk
 
       - name: Publish Latest APK Release
@@ -57,10 +61,28 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: Vani Latest APK
-          body: "Direct download for Vani-Orb.apk and Vani-Keyboard.apk (auto-built from latest commit on main)."
+          name: Vani v1.9.22 (Latest)
+          body: |
+            ## Vani v1.9.22 — Short-Utterance Ultra-Fast Pipeline
+
+            Direct downloads (always updated from `main`):
+            - **`Vani-Orb-v1.9.22.apk`** / `Vani-Orb.apk` — Floating mic orb + Accessibility inserter
+            - **`Vani-Keyboard-v1.9.22.apk`** / `Vani-Keyboard.apk` — Standalone voice keyboard (no Accessibility permission needed)
+
+            ### What's New in v1.9.22
+            - Pre-warmed HTTP/2 + Gemini Live WebSocket TLS pools (`55s` refresh under 4G/5G NAT idle drops)
+            - 60ms live PCM frames & lazy backup WAV encoding off the stop-to-send hot path
+            - Adaptive short-utterance Live WS deadline (`1250ms` for clips `<= 2.6s`)
+            - Clean 1–3 word `SMART` Live fast-path (skips redundant Stage-2 LLM round-trips while keeping `CODE_MIX_LOCK`, `PROPER_NOUN_LOCK`, `POLARITY_LOCK`, Chinese CJK `\u4E00..\u9FFF` guard, and phonetic-repair triggers intact)
+            - Fixed `LOCAL_STUTTER` regex & added granular `VaniPerf` latency breakdown logs
+            - Updated version labels (`Vani v1.9.22`, monotonic `versionCode=50706`) and dual copyright credits
+
+            ---
+            *Apache-2.0 — Copyright 2026 Deepu Gupta (ALWAYSWISPR). Vani Fork — Modified & Maintained by Pratyush Kumar (pratyushkumar7847-tech).*
           prerelease: false
           make_latest: "true"
           files: |
             dist/Vani-Orb.apk
             dist/Vani-Keyboard.apk
+            dist/Vani-Orb-v1.9.22.apk
+            dist/Vani-Keyboard-v1.9.22.apk

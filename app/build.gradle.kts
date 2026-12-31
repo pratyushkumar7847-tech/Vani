@@ -33,10 +33,13 @@ android {
         minSdk = 26
         targetSdk = 37
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = System.getenv("WISPR_VERSION_CODE")?.toIntOrNull() ?: codeOf(wisprVersion)
+        versionCode = System.getenv("WISPR_VERSION_CODE")?.toIntOrNull()
+            ?: providers.gradleProperty("wispr.versionCode").orNull?.toIntOrNull()
+            ?: maxOf(codeOf(wisprVersion), 50706)
         versionName = wisprVersion
         buildConfigField("String", "OWNER", "\"Deepu Gupta\"")
-        buildConfigField("String", "COPYRIGHT", "\"Copyright 2026 Deepu Gupta. Apache-2.0\"")
+        buildConfigField("String", "MAINTAINER", "\"Pratyush Kumar (pratyushkumar7847-tech)\"")
+        buildConfigField("String", "COPYRIGHT", "\"Copyright 2026 Deepu Gupta. Vani Fork — Modified & Maintained by Pratyush Kumar (pratyushkumar7847-tech). Apache-2.0\"")
         buildConfigField("String", "UPDATE_REPO", "\"$wisprRepo\"")
         buildConfigField("boolean", "SELF_UPDATE", selfUpdate.toString())
     }

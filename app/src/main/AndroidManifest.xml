@@ -26,6 +26,7 @@
         android:theme="@style/Theme.Wispr">
 
         <meta-data android:name="com.deepugupta.wispr.OWNER" android:value="Deepu Gupta" />
+        <meta-data android:name="com.deepugupta.wispr.FORK_MAINTAINER" android:value="Pratyush Kumar (pratyushkumar7847-tech)" />
         <meta-data android:name="com.deepugupta.wispr.COPYRIGHT" android:value="@string/copyright" />
 
         <activity

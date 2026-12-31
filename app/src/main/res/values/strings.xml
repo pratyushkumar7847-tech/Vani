@@ -5,5 +5,5 @@
     <string name="a11y_label">Vani orb</string>
     <string name="a11y_desc">Vani uses this to notice when a keyboard is open, show the mic orb, and type your spoken words into the text box you picked (it only adds text, never deletes). Nothing is sent unless you dictate, using your own Gemini or Groq API keys.</string>
     <string name="a11y_summary">Vani mic orb over every keyboard and mini AI window</string>
-    <string name="copyright">Vani — Built on ALWAYSWISPR (Apache-2.0).</string>
+    <string name="copyright">Copyright 2026 Deepu Gupta (ALWAYSWISPR, Apache-2.0). Vani Fork — Modified &amp; Maintained by Pratyush Kumar (pratyushkumar7847-tech).</string>
 </resources>
