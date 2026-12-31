@@ -6,10 +6,12 @@
  */
 package com.deepugupta.wispr
 
+import okhttp3.ConnectionPool
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
@@ -46,7 +48,15 @@ object Groq {
     private val JSON_TYPE = "application/json".toMediaType()
 
     private val http: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
+        .connectionPool(
+            ConnectionPool(
+                ModelConfig.HTTP_MAX_IDLE_CONNECTIONS,
+                ModelConfig.HTTP_KEEP_ALIVE_MINUTES,
+                TimeUnit.MINUTES
+            )
+        )
+        .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
+        .connectTimeout(ModelConfig.CONNECT_TIMEOUT_SEC, TimeUnit.SECONDS)
         .writeTimeout(120, TimeUnit.SECONDS)
         .readTimeout(120, TimeUnit.SECONDS)
         .callTimeout(180, TimeUnit.SECONDS)

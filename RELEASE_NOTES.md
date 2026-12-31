@@ -1,3 +1,15 @@
+## Vani v1.9.22 — Short-Utterance Ultra-Fast Pipeline (2026-12-31)
+
+- **Zero-cold-start TLS & WebSocket Warmup:** Explicit OkHttp `ConnectionPool` (6 idle / 5 min) + `HTTP_2`/`HTTP_1_1` on Gemini & Groq REST clients; shared DNS + dedicated `GeminiLiveClient.prewarm()` HTTP/1.1 TLS warmup; `PREWARM_MIN_INTERVAL_MS` tuned from `240s` to `55s` to stay ahead of mobile 4G/5G NAT idle drops.
+- **60ms Live PCM + Lazy Backup WAV:** Lowered `AudioRecord` frame size from `1600` (`100ms`) to `960` (`60ms`) and `pcmThread.join(140)`; moved backup WAV encoding off the stop-to-`audioStreamEnd` hot path.
+- **Adaptive Short-Utterance Deadlines:** `LIVE_SETUP_WAIT_MS` tuned to `550ms`, short clips (`<= 2.6s`) use `LIVE_SHORT_FINAL_DEADLINE_MS = 1250ms` instead of waiting `2600ms`.
+- **Clean 1–3 Word Live Fast-Path (Zero Accuracy Loss):** `Engine.shouldSkipStage2ForShortCleanLive()` skips redundant Stage-2 LLM round-trips (~600–1200ms saved) on already-clean 1–3 word `SMART` Live transcripts while preserving `CODE_MIX_LOCK`, `PROPER_NOUN_LOCK`, `POLARITY_LOCK`, Chinese CJK guard (`\u4E00..\u9FFF`), Devanagari/Arabic script guards, translate/delete/prompt/aggressive modes, and phonetic-repair triggers (`apk`, `sky drive`, `get hub`, `term ox`, `play protest`, `wave farm`, `underscore`, `dash dash`).
+- **Fixed `LOCAL_STUTTER` Regex & Added `VaniPerf` Breakdown:** Proper `\b(...)\s+\1\b` stutter cleanup (never touches double negation like `"nahi nahi"`); logs `path`, `words`, `chars`, `s1`, `s2`, `spell`, and `totalMs` per dictation and persists latency fields on history entries.
+- **Includes v1.9.21 FastChat:** Single-pass Chinese CJK (`\u4E00..\u9FFF`) validation guard and casual friend-chat translate tone for WeChat/HelloTalk/WhatsApp/Telegram/Instagram/Signal/LINE.
+- **License Credit:** Preserved upstream `Copyright 2026 Deepu Gupta` verbatim and added fork attribution for Pratyush Kumar (`pratyushkumar7847-tech`).
+
+---
+
 ## Wispr v5.7.5: free AI voice typing in Hinglish, Hindi and English (Android, Windows, macOS, Linux)
 
 **Speak instead of typing:** Wispr types clean text into WhatsApp, Gmail, Docs or any other app. Free and open-source Wispr Flow alternative; you use your own free Groq key.

@@ -9,7 +9,9 @@ package com.deepugupta.wispr
 import android.os.SystemClock
 import android.util.Base64
 import android.util.Log
+import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
@@ -33,11 +35,43 @@ class GeminiLiveClient(
         private const val MAX_BUFFERED_CHUNKS = 80 // ~8 seconds pre-setup buffer
 
         private val wsHttp: OkHttpClient = OkHttpClient.Builder()
+            .dns(Gemini.sharedDns)
+            .connectionPool(
+                ConnectionPool(
+                    4,
+                    ModelConfig.HTTP_KEEP_ALIVE_MINUTES,
+                    TimeUnit.MINUTES
+                )
+            )
+            .protocols(listOf(Protocol.HTTP_1_1))
             .connectTimeout(5, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.MILLISECONDS) // Required for OkHttp WebSockets
             .writeTimeout(8, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .build()
+
+        private val wsWarmHttp: OkHttpClient by lazy {
+            wsHttp.newBuilder()
+                .connectTimeout(4, TimeUnit.SECONDS)
+                .readTimeout(4, TimeUnit.SECONDS)
+                .writeTimeout(4, TimeUnit.SECONDS)
+                .callTimeout(4, TimeUnit.SECONDS)
+                .build()
+        }
+        private val warmInFlight = AtomicBoolean(false)
+
+        /** Pre-warms the WebSocket HTTP/1.1 TLS socket pool so LiveWS skips cold handshake on mic tap. */
+        fun prewarm() {
+            if (!warmInFlight.compareAndSet(false, true)) return
+            try {
+                runCatching {
+                    val req = Request.Builder().url("https://generativelanguage.googleapis.com/").head().build()
+                    wsWarmHttp.newCall(req).execute().close()
+                }
+            } finally {
+                warmInFlight.set(false)
+            }
+        }
 
         private fun mapBcp47(lang: String): String? = when (lang.trim().lowercase()) {
             "en" -> "en-US"
@@ -78,7 +112,9 @@ class GeminiLiveClient(
         val failed: Boolean,
         val errorCode: Int = 0,
         val errorMsg: String = "",
-        val waitMs: Long = 0L
+        val waitMs: Long = 0L,
+        val setupWaitMs: Long = 0L,
+        val tailWaitMs: Long = 0L
     )
 
     private val lock = Any()
@@ -269,14 +305,20 @@ class GeminiLiveClient(
      * If finalization arrives in ~150-350ms, returns immediately.
      * If deadline expires, falls back to any received final + interim text so pasting never stalls.
      */
-    fun finishAndAwait(deadlineMs: Long = ModelConfig.LIVE_FINAL_DEADLINE_MS): LiveResult {
+    fun finishAndAwait(
+        deadlineMs: Long = ModelConfig.LIVE_FINAL_DEADLINE_MS,
+        shortUtterance: Boolean = false
+    ): LiveResult {
         val t0 = SystemClock.elapsedRealtime()
         if (closed.get()) return LiveResult("", false, true, 0, "cancelled", 0L)
 
         // If user stopped very quickly before setupComplete arrived, wait briefly for handshake
+        var setupWaitMs = 0L
         if (!setupDone && !failed) {
             runCatching { setupLatch.await(ModelConfig.LIVE_SETUP_WAIT_MS, TimeUnit.MILLISECONDS) }
+            setupWaitMs = SystemClock.elapsedRealtime() - t0
         }
+        var tailWaitMs = 0L
         if (setupDone && !failed) {
             flushPendingAudio()
             streamEndSent = true
@@ -286,10 +328,19 @@ class GeminiLiveClient(
             ).toString()
             ws?.send(endPayload)
 
-            val remaining = (deadlineMs - (SystemClock.elapsedRealtime() - t0)).coerceAtLeast(250L)
+            val effectiveDeadline = when {
+                shortUtterance && buildBestTranscript().isNotBlank() ->
+                    minOf(deadlineMs, ModelConfig.LIVE_SHORT_FINAL_DEADLINE_MS)
+                shortUtterance ->
+                    minOf(deadlineMs, ModelConfig.LIVE_SHORT_FINAL_DEADLINE_MS + 350L)
+                else -> deadlineMs
+            }
+            val tTail = SystemClock.elapsedRealtime()
+            val remaining = (effectiveDeadline - (tTail - t0)).coerceAtLeast(250L)
             if (!finalReceivedAfterEnd && !failed) {
                 runCatching { finalLatch.await(remaining, TimeUnit.MILLISECONDS) }
             }
+            tailWaitMs = SystemClock.elapsedRealtime() - tTail
         }
 
         val waitMs = SystemClock.elapsedRealtime() - t0
@@ -302,7 +353,9 @@ class GeminiLiveClient(
             failed = failed && bestText.isBlank(),
             errorCode = errorCode,
             errorMsg = errorMsg,
-            waitMs = waitMs
+            waitMs = waitMs,
+            setupWaitMs = setupWaitMs,
+            tailWaitMs = tailWaitMs
         )
     }
 

@@ -34,13 +34,64 @@ import kotlin.math.sqrt
 class Recorder(private val ctx: Context) {
     companion object {
         private const val SAMPLE_RATE = 16000
-        private const val LIVE_PCM_SAMPLES = 1600 // 100 ms at 16 kHz
+        private const val LIVE_PCM_SAMPLES = 960 // 60 ms at 16 kHz (cuts trailing buffer wait vs 100ms)
         private const val MAX_BACKUP_SAMPLES = SAMPLE_RATE * 65 // 65s RAM cap (~2.0 MB)
         private const val SPEECH_RMS = 0.016f
         private const val MIN_CHUNK_SPEECH_MS = 1200L
-        private const val PAUSE_FLUSH_NORMAL_MS = 380L
-        private const val PAUSE_FLUSH_FAST_MS = 250L
+        private const val PAUSE_FLUSH_NORMAL_MS = 340L
+        private const val PAUSE_FLUSH_FAST_MS = 230L
         private const val MAX_CHUNK_MS = 9000L
+
+        /** Encodes raw 16 kHz mono PCM to trimmed WAV (usable lazily off the stop hot path). */
+        internal fun encodeWavFromPcm(samples: ShortArray): ByteArray? {
+            if (samples.size < SAMPLE_RATE / 5) return null // < 200ms
+            var maxAbs = 0
+            for (s in samples) {
+                val a = abs(s.toInt())
+                if (a > maxAbs) maxAbs = a
+            }
+            if (maxAbs < 160) return null // pure silence
+
+            val thresh = maxOf(220, (maxAbs * 0.045f).toInt())
+            var first = 0
+            while (first < samples.size && abs(samples[first].toInt()) < thresh) first++
+            var last = samples.size - 1
+            while (last > first && abs(samples[last].toInt()) < thresh) last--
+
+            val prePad = (SAMPLE_RATE * 0.22f).toInt()
+            val postPad = (SAMPLE_RATE * 0.18f).toInt()
+            val start = (first - prePad).coerceAtLeast(0)
+            val end = (last + postPad + 1).coerceAtMost(samples.size)
+            val count = end - start
+            if (count < SAMPLE_RATE / 6) return null
+
+            // Soft boost only if recording was genuinely quiet (peak < 25%)
+            val gain = if (maxAbs < 8200) min(6.0f, 20000f / maxAbs.toFloat()) else 1.0f
+
+            val dataBytes = count * 2
+            val wav = ByteBuffer.allocate(44 + dataBytes).order(ByteOrder.LITTLE_ENDIAN)
+            wav.put("RIFF".toByteArray(Charsets.US_ASCII))
+            wav.putInt(36 + dataBytes)
+            wav.put("WAVEfmt ".toByteArray(Charsets.US_ASCII))
+            wav.putInt(16)
+            wav.putShort(1)
+            wav.putShort(1)
+            wav.putInt(SAMPLE_RATE)
+            wav.putInt(SAMPLE_RATE * 2)
+            wav.putShort(2)
+            wav.putShort(16)
+            wav.put("data".toByteArray(Charsets.US_ASCII))
+            wav.putInt(dataBytes)
+            if (gain == 1.0f) {
+                for (i in start until end) wav.putShort(samples[i])
+            } else {
+                for (i in start until end) {
+                    val v = (samples[i] * gain).toInt().coerceIn(-32768, 32767)
+                    wav.putShort(v.toShort())
+                }
+            }
+            return wav.array()
+        }
     }
 
     data class StreamTail(
@@ -49,7 +100,8 @@ class Recorder(private val ctx: Context) {
         val durationMs: Long,
         val peakLevel: Float,
         val fallbackFile: File? = null,
-        val fullBackupWav: ByteArray? = null
+        val fullBackupWav: ByteArray? = null,
+        val backupPcm: ShortArray? = null
     )
 
     // --- MediaRecorder fallback state ---
@@ -292,55 +344,7 @@ class Recorder(private val ctx: Context) {
     }
 
     /** 0ms in-RAM silence trim + soft gain boost -> 16 kHz mono 16-bit WAV (zero MediaCodec overhead). */
-    private fun trimAndEncodeWav(samples: ShortArray): ByteArray? {
-        if (samples.size < SAMPLE_RATE / 5) return null // < 200ms
-        var maxAbs = 0
-        for (s in samples) {
-            val a = abs(s.toInt())
-            if (a > maxAbs) maxAbs = a
-        }
-        if (maxAbs < 160) return null // pure silence
-
-        val thresh = maxOf(220, (maxAbs * 0.045f).toInt())
-        var first = 0
-        while (first < samples.size && abs(samples[first].toInt()) < thresh) first++
-        var last = samples.size - 1
-        while (last > first && abs(samples[last].toInt()) < thresh) last--
-
-        val prePad = (SAMPLE_RATE * 0.22f).toInt()
-        val postPad = (SAMPLE_RATE * 0.18f).toInt()
-        val start = (first - prePad).coerceAtLeast(0)
-        val end = (last + postPad + 1).coerceAtMost(samples.size)
-        val count = end - start
-        if (count < SAMPLE_RATE / 6) return null
-
-        // Soft boost only if recording was genuinely quiet (peak < 25%)
-        val gain = if (maxAbs < 8200) min(6.0f, 20000f / maxAbs.toFloat()) else 1.0f
-
-        val dataBytes = count * 2
-        val wav = ByteBuffer.allocate(44 + dataBytes).order(ByteOrder.LITTLE_ENDIAN)
-        wav.put("RIFF".toByteArray(Charsets.US_ASCII))
-        wav.putInt(36 + dataBytes)
-        wav.put("WAVEfmt ".toByteArray(Charsets.US_ASCII))
-        wav.putInt(16)
-        wav.putShort(1)
-        wav.putShort(1)
-        wav.putInt(SAMPLE_RATE)
-        wav.putInt(SAMPLE_RATE * 2)
-        wav.putShort(2)
-        wav.putShort(16)
-        wav.put("data".toByteArray(Charsets.US_ASCII))
-        wav.putInt(dataBytes)
-        if (gain == 1.0f) {
-            for (i in start until end) wav.putShort(samples[i])
-        } else {
-            for (i in start until end) {
-                val v = (samples[i] * gain).toInt().coerceIn(-32768, 32767)
-                wav.putShort(v.toShort())
-            }
-        }
-        return wav.array()
-    }
+    private fun trimAndEncodeWav(samples: ShortArray): ByteArray? = encodeWavFromPcm(samples)
 
     /**
      * Stops streaming, flushes any remaining sub-100ms live PCM tail to WebSocket,
@@ -353,7 +357,7 @@ class Recorder(private val ctx: Context) {
             val rec = ar
             ar = null
             runCatching { rec?.stop() }
-            runCatching { pcmThread?.join(250) }
+            runCatching { pcmThread?.join(140) }
             pcmThread = null
             runCatching { rec?.release() }
 
@@ -382,10 +386,13 @@ class Recorder(private val ctx: Context) {
             val chunks = emittedChunks
             if (dur < 350 && chunks == 0) return null
 
+            // When Live WebSocket is active, skip synchronous WAV encoding on the stop hot path!
+            // Engine encodes backupPcm lazily on a background thread (or only if WS fails).
             val tailWav = if (tailPcm.isNotEmpty()) trimAndEncodeWav(tailPcm) else null
-            val backupWav = if (backupPcm.isNotEmpty()) trimAndEncodeWav(backupPcm) else null
-            if (tailWav == null && backupWav == null && chunks == 0) return null
-            return StreamTail(tailWav, chunks, dur, peakLevel, null, backupWav)
+            val rawBackup = if (liveCb != null && backupPcm.isNotEmpty()) backupPcm else null
+            val backupWav = if (liveCb == null && backupPcm.isNotEmpty()) trimAndEncodeWav(backupPcm) else null
+            if (tailWav == null && backupWav == null && rawBackup == null && chunks == 0) return null
+            return StreamTail(tailWav, chunks, dur, peakLevel, null, backupWav, rawBackup)
         }
         // Fallback if MediaRecorder was used
         val f = stop() ?: return null

@@ -25,10 +25,17 @@ object ModelConfig {
     const val GROQ_TEXT_BACKUP = "openai/gpt-oss-120b"
 
     // --- Ultra Pro Max Live Deadlines (milliseconds) ---
-    const val LIVE_SETUP_WAIT_MS = 450L
+    const val LIVE_SETUP_WAIT_MS = 550L
     const val LIVE_FINAL_DEADLINE_MS = 2600L
+    const val LIVE_SHORT_FINAL_DEADLINE_MS = 1250L
+    const val LIVE_SHORT_MAX_WORDS = 3
+    const val LIVE_SHORT_MAX_DURATION_MS = 2600L
     const val STAGE2_ROMAN_DEADLINE_MS = 950L
-    const val PREWARM_MIN_INTERVAL_MS = 240_000L // 4m window matching OkHttp 5m pool keepalive
+    const val PREWARM_MIN_INTERVAL_MS = 55_000L // Under carrier NAT idle TCP drop (45-90s on 4G/5G)
+
+    // --- HTTP/2 Keep-Alive Pool ---
+    const val HTTP_MAX_IDLE_CONNECTIONS = 6
+    const val HTTP_KEEP_ALIVE_MINUTES = 5L
 
     // --- Network Timeouts (seconds) ---
     const val CONNECT_TIMEOUT_SEC = 6L

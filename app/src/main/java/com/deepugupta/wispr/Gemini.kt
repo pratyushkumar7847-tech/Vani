@@ -5,8 +5,11 @@
 package com.deepugupta.wispr
 
 import android.util.Base64
+import okhttp3.ConnectionPool
+import okhttp3.Dns
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
@@ -23,7 +26,18 @@ object Gemini {
     private const val BASE = ModelConfig.GEMINI_BASE_URL
     private val JSON_TYPE = "application/json".toMediaType()
 
+    internal val sharedDns: Dns = Dns.SYSTEM
+
     private val http: OkHttpClient = OkHttpClient.Builder()
+        .dns(sharedDns)
+        .connectionPool(
+            ConnectionPool(
+                ModelConfig.HTTP_MAX_IDLE_CONNECTIONS,
+                ModelConfig.HTTP_KEEP_ALIVE_MINUTES,
+                TimeUnit.MINUTES
+            )
+        )
+        .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
         .connectTimeout(ModelConfig.CONNECT_TIMEOUT_SEC, TimeUnit.SECONDS)
         .writeTimeout(ModelConfig.WRITE_TIMEOUT_SEC, TimeUnit.SECONDS)
         .readTimeout(ModelConfig.READ_TIMEOUT_SEC, TimeUnit.SECONDS)

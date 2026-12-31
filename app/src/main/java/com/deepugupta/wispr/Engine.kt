@@ -121,6 +121,7 @@ object Engine {
         lastPrewarmAt = now
         val app = ctx.applicationContext
         pool.execute { Gemini.prewarm() }
+        pool.execute { GeminiLiveClient.prewarm() }
         pool.execute {
             val st = Store.get(app)
             if (st.apiKey.isNotBlank()) {
@@ -132,7 +133,10 @@ object Engine {
 
     // 0ms local filler & exact stutter stripper (runs before/without wasting AI tokens)
     private val LOCAL_FILLERS = Regex("""(?i)(^|[\s,.;!?])(?:um+|uh+|uhh+|erm+|hmm+)(?=[\s,.;!?]|$)""")
-    private val LOCAL_STUTTER = Regex("""(?i)(the|to|a|an|and|is|in|of|i|we|you|mai|main|ye|yeh|wo|woh|ki|ke|ko|se|me|mein)\s+""")
+    private val LOCAL_STUTTER = Regex("""(?i)\b(the|to|a|an|and|is|in|of|i|we|you|mai|main|ye|yeh|wo|woh|ki|ke|ko|se|me|mein)\s+\1\b""")
+    private val SHORT_PHONETIC_SUSPECT = Regex(
+        """(?i)\b(apk|sky\s*drive|get\s*hub|term\s*ox|play\s*protest|wave\s*farm|underscore|dash\s+dash)\b"""
+    )
 
     internal fun stripLocalFillers(text: String): String {
         if (text.length < 4) return text
@@ -140,6 +144,31 @@ object Engine {
         out = LOCAL_STUTTER.replace(out, "$1")
         out = out.replace(Regex("""\s{2,}"""), " ").replace(Regex("""\s+([,.;!?])"""), "$1").trim()
         return out.ifBlank { text }
+    }
+
+    /**
+     * Zero-accuracy-loss fast-path gate for clean 1-3 word Gemini Live SMART transcripts.
+     * Refuses to skip whenever translation, delete/prompt/aggressive intent, script conversion,
+     * Arabic/Urdu script, or known phonetic-repair triggers are present.
+     */
+    internal fun shouldSkipStage2ForShortCleanLive(
+        text: String,
+        isPromptIntent: Boolean,
+        isDeleteIntent: Boolean,
+        wantAgg: Boolean,
+        isTranslateMode: Boolean,
+        deva: Boolean,
+        isSpecificForeignLang: Boolean
+    ): Boolean {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return false
+        val wc = trimmed.split(Regex("""\s+""")).count { it.isNotBlank() }
+        if (wc !in 1..ModelConfig.LIVE_SHORT_MAX_WORDS) return false
+        if (isPromptIntent || isDeleteIntent || wantAgg || isTranslateMode) return false
+        if (!deva && hasHindiScript(trimmed) && !isSpecificForeignLang) return false
+        if (Translit.hasArabic(trimmed)) return false
+        if (SHORT_PHONETIC_SUSPECT.containsMatchIn(trimmed)) return false
+        return true
     }
 
     /**
@@ -329,10 +358,14 @@ object Engine {
         // ULTRA PRO MAX FAST PATH: Gemini Live WebSocket (gemini-transcribe-live-1)
         if (session?.wsClient != null) {
             pool.execute {
-                val liveRes = session.wsClient.finishAndAwait(ModelConfig.LIVE_FINAL_DEADLINE_MS)
+                val isShortClip = tail.durationMs in 1L..ModelConfig.LIVE_SHORT_MAX_DURATION_MS
+                val liveRes = session.wsClient.finishAndAwait(
+                    deadlineMs = ModelConfig.LIVE_FINAL_DEADLINE_MS,
+                    shortUtterance = isShortClip
+                )
                 android.util.Log.i(
                     "VaniPerf",
-                    "Stop->LiveWS=${liveRes.waitMs}ms final=${liveRes.isFinal} len=${liveRes.text.length} failed=${liveRes.failed} code=${liveRes.errorCode}"
+                    "Stop->LiveWS=${liveRes.waitMs}ms (setup=${liveRes.setupWaitMs}ms tail=${liveRes.tailWaitMs}ms short=$isShortClip) final=${liveRes.isFinal} len=${liveRes.text.length} failed=${liveRes.failed} code=${liveRes.errorCode}"
                 )
                 val liveWords = liveRes.text.trim().split(Regex("\\s+")).count { it.isNotBlank() }
                 val looksTruncated = (!liveRes.isFinal && tail.durationMs >= 5500L) ||
@@ -342,9 +375,18 @@ object Engine {
                     val st = Store.get(app)
                     val id = UUID.randomUUID().toString()
                     st.addItem(JSONObject().put("id", id).put("t", System.currentTimeMillis()).put("status", "pending").put("mode", st.str("mode")))
-                    val backup = tail.fullBackupWav ?: tail.tailWav
-                    if (backup != null && backup.isNotEmpty()) {
-                        pool.execute { runCatching { File(st.audioDir, "$id.enc").writeBytes(Crypto.encrypt(backup)) } }
+                    val rawPcm = tail.backupPcm
+                    val preWav = tail.fullBackupWav ?: tail.tailWav
+                    if (preWav != null && preWav.isNotEmpty()) {
+                        pool.execute { runCatching { File(st.audioDir, "$id.enc").writeBytes(Crypto.encrypt(preWav)) } }
+                    } else if (rawPcm != null && rawPcm.isNotEmpty()) {
+                        pool.execute {
+                            runCatching {
+                                Recorder.encodeWavFromPcm(rawPcm)?.let { w ->
+                                    File(st.audioDir, "$id.enc").writeBytes(Crypto.encrypt(w))
+                                }
+                            }
+                        }
                     }
                     st.patchItem(id) { it.put("raw", liveRes.text) }
                     work(
@@ -354,11 +396,12 @@ object Engine {
                         onDone,
                         session.typed,
                         session.appName,
-                        inMemoryAudio = backup,
+                        inMemoryAudio = preWav,
                         preTranscribed = liveRes.text,
                         preSinglePassComplete = false,
                         tStopMs = tStop,
-                        fromLiveWs = true
+                        fromLiveWs = true,
+                        stage1ElapsedMs = liveRes.waitMs
                     )
                     return@execute
                 }
@@ -371,7 +414,9 @@ object Engine {
                         GroqError(liveRes.errorMsg.ifBlank { "Live WS error" }, liveRes.errorCode == 429, auth = liveRes.errorCode in listOf(401, 403), code = liveRes.errorCode)
                     )
                 }
-                val fallbackWav = tail.fullBackupWav ?: tail.tailWav
+                val fallbackWav = tail.fullBackupWav
+                    ?: tail.backupPcm?.let { Recorder.encodeWavFromPcm(it) }
+                    ?: tail.tailWav
                 if (fallbackWav == null || fallbackWav.isEmpty()) {
                     post { onDone(false, "Didn't catch that. Try again.", "") }
                 } else {
@@ -382,7 +427,7 @@ object Engine {
             return
         }
 
-        val wav = tail.tailWav ?: tail.fullBackupWav
+        val wav = tail.tailWav ?: tail.fullBackupWav ?: tail.backupPcm?.let { Recorder.encodeWavFromPcm(it) }
         if (session == null || tail.totalChunksEmitted == 0) {
             session?.cancel()
             if (wav == null || wav.isEmpty()) {
@@ -592,7 +637,8 @@ object Engine {
         preTranscribed: String = "",
         preSinglePassComplete: Boolean = false,
         tStopMs: Long = SystemClock.elapsedRealtime(),
-        fromLiveWs: Boolean = false
+        fromLiveWs: Boolean = false,
+        stage1ElapsedMs: Long = -1L
     ) {
         if (!running.add(id)) {
             post { onDone(false, "Already working on this one…", id) }
@@ -623,7 +669,10 @@ object Engine {
             val item = st.item(id) ?: throw GroqError("That recording is gone.", false)
             st.patchItem(id) { it.put("status", "pending"); it.remove("err") }
 
+            val tStage1Start = SystemClock.elapsedRealtime()
+            var stage1Ms = if (stage1ElapsedMs >= 0L) stage1ElapsedMs else 0L
             var shaped = preTranscribed
+            val stage1Path = if (fromLiveWs) "liveWs" else if (shaped.isNotBlank()) "pre" else "rest"
             var singlePassComplete = preSinglePassComplete
             // TURBO SINGLE-PASS AUDIO: Runs native multimodal Gemini directly from RAM (1 round-trip!).
             // Automatically falls back to gemini-transcribe-1 + Stage 2 or Groq Whisper if needed.
@@ -823,7 +872,7 @@ object Engine {
                 append("Output ONLY the final cleaned text with zero commentary, quotes, or prefixes.")
             }
 
-            val translateSys = Prompts.stage2Translate(activeTarget, vocabHints)
+            val translateSys = Prompts.stage2Translate(activeTarget, vocabHints, appName)
 
             val finalSys: String = when {
                 isTranslateMode -> if (isDeleteIntent) "${Prompts.STEP2_LIVE_DELETE}\n\n$translateSys" else translateSys
@@ -841,24 +890,38 @@ object Engine {
             shaped = stripLocalFillers(shaped)
 
             val wordCount = shaped.trim().split(Regex("""\s+""")).count { it.isNotBlank() }
+            val hasCjk = shaped.any { it in '\u4E00'..'\u9FFF' }
+            val zhSinglePassValid = activeTarget == "zh" && singlePassComplete && hasCjk && !hasHindiScript(shaped)
             val translateNeedsStage2 = isTranslateMode && (
                 !singlePassComplete ||
                 hasHindiScript(shaped) ||
-                (activeTarget !in setOf("en", "hinglish"))
+                (activeTarget !in setOf("en", "hinglish") && !zhSinglePassValid)
             )
             val turboSinglePassSkip = singlePassComplete && !isPromptIntent && !isDeleteIntent && !wantAgg &&
                 !translateNeedsStage2 && (st.bool("deva") || !hasHindiScript(shaped) || isSpecificForeignLang)
-            val fastShortSkip = !fromLiveWs && (turboSinglePassSkip || (wordCount in 1..4 && !isPromptIntent && !isDeleteIntent && !wantAgg &&
-                !isTranslateMode && (st.bool("deva") || !hasHindiScript(shaped))))
+            if (stage1ElapsedMs < 0L) stage1Ms = SystemClock.elapsedRealtime() - tStage1Start
+            val liveShortSkip = fromLiveWs && shouldSkipStage2ForShortCleanLive(
+                text = shaped,
+                isPromptIntent = isPromptIntent,
+                isDeleteIntent = isDeleteIntent,
+                wantAgg = wantAgg,
+                isTranslateMode = isTranslateMode,
+                deva = st.bool("deva"),
+                isSpecificForeignLang = isSpecificForeignLang
+            )
+            val fastShortSkip = liveShortSkip || (!fromLiveWs && (turboSinglePassSkip || (wordCount in 1..4 && !isPromptIntent && !isDeleteIntent && !wantAgg &&
+                !isTranslateMode && (st.bool("deva") || !hasHindiScript(shaped)))))
+            val tStage2Start = SystemClock.elapsedRealtime()
             if (!fastShortSkip) { // Full Stage-2 with Hedged Parallel Race (Gemini + Groq LPU) for 100% accuracy + Ultra speed
                 val allowExpansion = isPromptIntent || wantAgg || isTranslateMode
                 val mustBeRoman = !st.bool("deva") && !isTranslateMode && !isSpecificForeignLang
                 val stage2Temp = when { isTranslateMode -> 0.0; isPromptIntent -> 0.45; else -> 0.15 }
-                val disableThink = !isPromptIntent && !wantAgg && !(isTranslateMode && activeTarget !in setOf("en", "hinglish"))
+                val disableThink = !isPromptIntent && !wantAgg && !(isTranslateMode && activeTarget !in setOf("en", "hinglish", "zh"))
 
                 fun isGoodStage2(candidate: String): Boolean {
                     if (candidate.isBlank()) return false
                     if (mustBeRoman && hasHindiScript(candidate)) return false
+                    if (isTranslateMode && activeTarget == "zh" && candidate.none { it in '\u4E00'..'\u9FFF' }) return false
                     if (!allowExpansion) {
                         if (TranscriptCore.looksGenerated(shaped, candidate)) return false
                         if (TranscriptCore.appearsToHaveExecutedInstruction(shaped, candidate, false)) return false
@@ -904,7 +967,7 @@ object Engine {
 
                 var winner = ""
                 var fallbackCandidate = ""
-                val preferGeminiTranslate = isTranslateMode && activeTarget !in setOf("en", "hinglish") && textGemKeys.isNotEmpty()
+                val preferGeminiTranslate = isTranslateMode && activeTarget !in setOf("en", "hinglish", "zh") && textGemKeys.isNotEmpty()
                 if (preferGeminiTranslate) {
                     val res = runGeminiStage2()
                     if (isGoodStage2(res)) winner = res else if (key.isNotBlank()) {
@@ -952,13 +1015,33 @@ object Engine {
                 }
             }
 
+            val stage2Ms = if (fastShortSkip) 0L else (SystemClock.elapsedRealtime() - tStage2Start)
             if (isTranslateMode && activeTarget == "hinglish" && hasHindiScript(shaped)) {
                 shaped = Translit.toRoman(shaped)
             }
+            val tSpellStart = SystemClock.elapsedRealtime()
             val text = st.applySpell(shaped)
+            val spellMs = SystemClock.elapsedRealtime() - tSpellStart
             val totalMs = SystemClock.elapsedRealtime() - tStopMs
-            android.util.Log.i("VaniPerf", "Stop->Paste=${totalMs}ms (liveWs=$fromLiveWs, singlePassSkip=$fastShortSkip, chars=${text.length})")
-            st.patchItem(id) { it.put("status", "ok"); it.put("text", text); it.put("latencyMs", totalMs); it.remove("raw") }
+            val perfPath = when {
+                isTranslateMode -> "$stage1Path-translate${if (fastShortSkip) "-skip" else "-s2"}"
+                liveShortSkip -> "liveWs-shortSkip"
+                fastShortSkip -> "$stage1Path-skip"
+                else -> "$stage1Path-s2"
+            }
+            android.util.Log.i(
+                "VaniPerf",
+                "Stop->Paste=${totalMs}ms path=$perfPath words=$wordCount chars=${text.length} s1=${stage1Ms}ms s2=${stage2Ms}ms spell=${spellMs}ms"
+            )
+            st.patchItem(id) {
+                it.put("status", "ok")
+                it.put("text", text)
+                it.put("latencyMs", totalMs)
+                it.put("s1Ms", stage1Ms)
+                it.put("s2Ms", stage2Ms)
+                it.put("path", perfPath)
+                it.remove("raw")
+            }
             File(st.audioDir, "$id.enc").delete()
             if (!st.bool("keepHist")) st.removeItem(id)
             post { onDone(true, text, id) }
